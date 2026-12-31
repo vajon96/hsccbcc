@@ -2015,6 +2015,11 @@ app.get(['/', '/index.html'], (_req, res) => {
   res.sendFile(target);
 });
 
+app.get(['/results', '/results/', '/results.html'], (_req, res) => {
+  const target = useDist ? path.join(distDir, 'results.html') : path.join(__dirname, 'results.html');
+  res.sendFile(target);
+});
+
 app.get(['/admin', '/admin/', '/admin.html'], (_req, res) => {
   const target = useDist ? path.join(distDir, 'admin.html') : path.join(__dirname, 'admin.html');
   res.sendFile(target);

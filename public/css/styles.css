@@ -1999,3 +1999,237 @@ button, input, select {
     padding: 0;
   }
 }
+
+/* ==========================================================================
+   Complete HTML Results Archive (/results.html)
+   ========================================================================== */
+.header-nav a.nav-active {
+  color: var(--gold-300);
+  border-bottom: 1.5px solid var(--gold-500);
+  padding-bottom: 2px;
+}
+
+.search-browse-link {
+  color: var(--navy-800);
+  font-weight: 700;
+  font-size: 0.78rem;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--gold-500);
+  flex-shrink: 0;
+}
+
+.search-browse-link:hover {
+  color: var(--gold-700);
+}
+
+.results-filter-bar #htmlSearchInput {
+  min-width: 240px;
+  flex: 1;
+}
+
+.html-results-header {
+  display: grid;
+  grid-template-columns: 96px minmax(160px, 1.5fr) 150px 140px 120px 68px;
+  gap: 12px;
+  align-items: center;
+  background: var(--navy-900);
+  color: #FFFFFF;
+  font-size: 0.73rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 11px 16px;
+  border-radius: var(--radius-sm) var(--radius-sm) 0 0;
+  border: 1px solid var(--navy-900);
+}
+
+.html-results-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--border);
+  border-top: 0;
+  border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+  background: #FFFFFF;
+  overflow: hidden;
+}
+
+.html-result-card {
+  border-bottom: 1px solid var(--border);
+}
+
+.html-result-card:last-child {
+  border-bottom: 0;
+}
+
+.html-result-summary {
+  display: grid;
+  grid-template-columns: 96px minmax(160px, 1.5fr) 150px 140px 120px 68px;
+  gap: 12px;
+  align-items: center;
+  padding: 11px 16px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 0.87rem;
+  transition: background-color 0.12s ease;
+}
+
+.html-result-summary::-webkit-details-marker {
+  display: none;
+}
+
+.html-result-summary:hover {
+  background: var(--navy-50);
+}
+
+.html-marksheet-details[open] .html-result-summary {
+  background: var(--gold-50);
+  border-bottom: 1px solid var(--gold-300);
+}
+
+.hr-roll {
+  font-weight: 700;
+  color: var(--navy-900);
+}
+
+.hr-name {
+  font-weight: 600;
+  color: var(--ink);
+  text-transform: capitalize;
+  overflow-wrap: anywhere;
+}
+
+.hr-group {
+  color: var(--ink-muted);
+  font-size: 0.82rem;
+}
+
+.hr-gpa {
+  font-weight: 600;
+  color: var(--navy-800);
+  font-size: 0.84rem;
+}
+
+.hr-toggle-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--navy-800);
+  text-align: right;
+  text-decoration: underline;
+  text-decoration-color: var(--gold-500);
+}
+
+.html-marksheet-details[open] .hr-toggle-label::after {
+  content: ' ▲';
+  font-size: 0.65rem;
+}
+
+.html-marksheet-details:not([open]) .hr-toggle-label::after {
+  content: ' ▼';
+  font-size: 0.65rem;
+}
+
+.html-result-body {
+  padding: 18px;
+  background: #FAFBFD;
+}
+
+.html-info-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.html-info-cell {
+  background: #FFFFFF;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.html-info-cell span {
+  font-size: 0.68rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--ink-subtle);
+  font-weight: 600;
+}
+
+.html-info-cell strong {
+  font-size: 0.84rem;
+  color: var(--navy-900);
+  overflow-wrap: anywhere;
+}
+
+.html-tables-wrap {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 16px;
+}
+
+.html-subj-heading {
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--navy-900);
+  margin-bottom: 6px;
+  padding-bottom: 4px;
+  border-bottom: 1.5px solid var(--gold-300);
+}
+
+.html-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 10px;
+}
+
+@media (max-width: 900px) {
+  .html-results-header {
+    display: none;
+  }
+  .html-result-summary {
+    grid-template-columns: 1fr auto;
+    grid-template-areas:
+      "roll status"
+      "name name"
+      "group gpa"
+      "toggle toggle";
+    gap: 4px 12px;
+  }
+  .hr-roll { grid-area: roll; }
+  .hr-status { grid-area: status; text-align: right; }
+  .hr-name { grid-area: name; }
+  .hr-group { grid-area: group; }
+  .hr-gpa { grid-area: gpa; text-align: right; }
+  .hr-toggle-label { grid-area: toggle; text-align: left; margin-top: 4px; }
+  .html-info-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .search-meta {
+    flex-direction: column;
+  }
+}
+
+@media (max-width: 560px) {
+  .html-info-grid {
+    grid-template-columns: 1fr;
+  }
+  .html-tables-wrap {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media print {
+  .html-result-card {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+  .hr-toggle-label {
+    display: none;
+  }
+}
+

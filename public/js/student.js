@@ -469,6 +469,92 @@ function normalizeDigits(value) {
   return String(value || '').replace(/[০-৯]/g, (ch) => String(ch.charCodeAt(0) - 0x09E6));
 }
 
+let htmlArchiveDocPromise = null;
+
+function parseSubjectsFromHtmlBlock(article, kind) {
+  const block = article.querySelector(`.html-subj-block[data-kind="${kind}"]`);
+  if (!block) return [];
+  const rows = Array.from(block.querySelectorAll('tbody tr'));
+  return rows.map((tr) => {
+    const item = {
+      code: tr.dataset.code || '',
+      name: tr.dataset.name || '',
+    };
+    if (tr.dataset.nameBn) item.nameBn = tr.dataset.nameBn;
+    if (tr.dataset.marks) item.marks = tr.dataset.marks;
+    if (tr.dataset.grade) item.grade = tr.dataset.grade;
+    if (tr.dataset.gp) item.gp = tr.dataset.gp;
+    if (tr.dataset.status) item.status = tr.dataset.status;
+    if (tr.dataset.opt === '1') item.isOptional = true;
+    if (tr.dataset.prevGrade) item.previousGrade = tr.dataset.prevGrade;
+    if (tr.dataset.updatedGrade) item.updatedGrade = tr.dataset.updatedGrade;
+    return item;
+  });
+}
+
+async function lookupFromHtmlArchive(cleanRoll) {
+  if (!htmlArchiveDocPromise) {
+    htmlArchiveDocPromise = fetch('/results.html', { method: 'GET' })
+      .then((r) => (r.ok ? r.text() : null))
+      .then((html) => (html ? new DOMParser().parseFromString(html, 'text/html') : null))
+      .catch(() => null);
+  }
+  const doc = await htmlArchiveDocPromise;
+  if (!doc) return null;
+  const article = doc.getElementById(`roll-${cleanRoll}`);
+  if (!article) return null;
+  const d = article.dataset;
+  const student = {
+    roll: d.roll || cleanRoll,
+    name: d.name || '',
+    registration: d.reg || '',
+    board: d.board || 'Chattogram',
+    group: d.group || 'N/A',
+    institution: d.institution || "Cox's Bazar City College, Cox's Bazar",
+    eiin: d.eiin || '',
+    fatherName: d.father || '',
+    motherName: d.mother || '',
+    session: d.session || '',
+    candidateType: d.candidateType || '',
+    hasPrevious: d.hasPrev === '1',
+    hasSupplementary: d.hasSupp === '1',
+    resultChanged: d.resultChanged === '1',
+    resultStatus: d.resultStatus || 'NOT_AVAILABLE',
+    dataMismatchFlag: d.mismatchFlag === '1',
+    dataMismatchNote: d.mismatchNote || '',
+    previousYear: d.prevYear || '',
+    previousExamName: d.prevExam || '',
+    previousGPA: d.prevGpa || '',
+    previousLetterGrade: d.prevLetter || '',
+    previousTotalMarks: d.prevTotal || '',
+    previousOfficialTotalMarks: d.prevOfficialTotal || '',
+    previousResultStatus: d.prevStatus || '',
+    previousFourthSubject: d.prevFourth || '',
+    previousCollectionDate: d.prevDate || '',
+    previousVerificationStatus: d.prevVerify || '',
+    previousSubjects: parseSubjectsFromHtmlBlock(article, 'prev'),
+    supplementaryYear: d.suppYear || '',
+    supplementaryExamName: d.suppExam || '',
+    supplementaryInstitution: d.suppInstitution || '',
+    supplementaryRegistration: d.suppReg || '',
+    supplementaryName: d.suppName || '',
+    latestGPA: d.suppGpa || '',
+    supplementaryLetterGrade: d.suppLetter || '',
+    supplementaryTotalMarks: d.suppTotal || '',
+    supplementaryOfficialTotalMarks: d.suppOfficialTotal || '',
+    supplementaryResultStatus: d.suppStatus || '',
+    supplementaryFourthSubject: d.suppFourth || '',
+    supplementaryCollectionDate: d.suppDate || '',
+    supplementaryVerificationStatus: d.suppVerify || '',
+    supplementarySubjects: parseSubjectsFromHtmlBlock(article, 'supp'),
+  };
+  return {
+    category: d.category || (student.dataMismatchFlag ? 'MISMATCH' : (student.resultChanged ? 'CHANGED' : 'UNCHANGED')),
+    student,
+    source: 'HTML_ARCHIVE',
+  };
+}
+
 async function handleSearchSubmit(event) {
   event.preventDefault();
   clearSearchError();
@@ -494,24 +580,38 @@ async function handleSearchSubmit(event) {
       cache: 'no-store',
     });
 
+    if (res.ok) {
+      const data = await res.json().catch(() => null);
+      if (data && data.student) {
+        currentPayload = data;
+        renderResult(currentPayload);
+        return;
+      }
+    }
+
+    // Fallback directly to the complete embedded HTML archive (/results.html)
+    const fallback = await lookupFromHtmlArchive(cleanRoll);
+    if (fallback && fallback.student) {
+      currentPayload = fallback;
+      renderResult(currentPayload);
+      return;
+    }
+
+    currentPayload = null;
+    renderResult(null);
     if (res.status === 404) {
-      currentPayload = null;
-      renderResult(null);
       showSearchError(t(currentLang, 'notFound'));
-      return;
-    }
-
-    const data = await res.json().catch(() => null);
-    if (!res.ok || !data || !data.student) {
-      currentPayload = null;
-      renderResult(null);
+    } else {
+      const data = await res.json().catch(() => null);
       showSearchError((data && data.error) || t(currentLang, 'lookupError'));
+    }
+  } catch {
+    const fallback = await lookupFromHtmlArchive(cleanRoll);
+    if (fallback && fallback.student) {
+      currentPayload = fallback;
+      renderResult(currentPayload);
       return;
     }
-
-    currentPayload = data;
-    renderResult(currentPayload);
-  } catch {
     currentPayload = null;
     renderResult(null);
     showSearchError(t(currentLang, 'lookupError'));
@@ -543,12 +643,14 @@ function boot() {
     if (digits.length > 0) clearSearchError();
   });
 
-  document.getElementById('resultSearchForm').addEventListener('submit', handleSearchSubmit);
+  const form = document.getElementById('resultSearchForm');
+  form.addEventListener('submit', handleSearchSubmit);
 
   const params = new URLSearchParams(window.location.search);
   const prefill = normalizeDigits(params.get('roll')).replace(/\D/g, '');
   if (/^\d{5,10}$/.test(prefill)) {
     rollInput.value = prefill;
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
   }
 }
 

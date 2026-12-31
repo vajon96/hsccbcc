@@ -26,6 +26,7 @@ export default defineConfig(() => {
       rollupOptions: {
         input: {
           main: path.resolve(__dirname, 'index.html'),
+          results: path.resolve(__dirname, 'results.html'),
           admin: path.resolve(__dirname, 'admin.html'),
           adminDashboard: path.resolve(__dirname, 'admin-dashboard.html'),
         },
