@@ -1,0 +1,275 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Default-deny all paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Helpers
+    // -------------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoll(roll) {
+      return roll is string
+        && roll.size() >= 5
+        && roll.size() <= 10
+        && roll.matches('^[0-9]{5,10}$');
+    }
+
+    function isAdmin() {
+      return isVerifiedEmail() && (
+        request.auth.token.email == 'sajondey102@gmail.com'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function optStr(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function optSubjectList(data, key) {
+      return !(key in data) || (
+        data[key] is list
+        && data[key].size() <= 20
+        && (data[key].size() == 0 || data[key][0] is map)
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidStudent(data) {
+      let requiredKeys = [
+        'roll', 'name', 'board', 'group',
+        'hasPrevious', 'hasSupplementary', 'resultChanged',
+        'resultStatus', 'dataMismatchFlag', 'updatedAt', 'updatedBy'
+      ];
+      let allowedKeys = [
+        'roll', 'name', 'registration', 'board', 'institution', 'eiin',
+        'group', 'fatherName', 'motherName', 'session', 'candidateType',
+        'previousYear', 'previousExamName', 'previousGPA', 'previousLetterGrade',
+        'previousTotalMarks', 'previousOfficialTotalMarks', 'previousResultStatus',
+        'previousFourthSubject', 'previousCollectionDate', 'previousVerificationStatus',
+        'previousSubjects', 'hasPrevious', 'hasSupplementary',
+        'supplementaryYear', 'supplementaryExamName', 'supplementaryInstitution',
+        'supplementaryRegistration', 'supplementaryName',
+        'latestGPA', 'supplementaryLetterGrade',
+        'supplementaryTotalMarks', 'supplementaryOfficialTotalMarks',
+        'supplementaryResultStatus', 'supplementaryFourthSubject',
+        'supplementaryCollectionDate', 'supplementaryVerificationStatus',
+        'supplementarySubjects',
+        'resultChanged', 'resultStatus', 'dataMismatchFlag', 'dataMismatchNote',
+        'updatedAt', 'updatedBy'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && isValidRoll(data.roll)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
+        && data.board is string && data.board.size() >= 1 && data.board.size() <= 60
+        && data.group is string && data.group.size() >= 1 && data.group.size() <= 40
+        && data.hasPrevious is bool
+        && data.hasSupplementary is bool
+        && data.resultChanged is bool
+        && data.dataMismatchFlag is bool
+        && data.resultStatus is string
+        && data.resultStatus in ['PASSED', 'FAILED', 'ABSENT', 'WITHHELD', 'NOT_AVAILABLE']
+        && data.updatedAt is timestamp
+        && data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128
+        && optStr(data, 'registration', 30)
+        && optStr(data, 'institution', 180)
+        && optStr(data, 'eiin', 20)
+        && optStr(data, 'fatherName', 140)
+        && optStr(data, 'motherName', 140)
+        && optStr(data, 'session', 30)
+        && optStr(data, 'candidateType', 40)
+        && optStr(data, 'previousYear', 10)
+        && optStr(data, 'previousExamName', 100)
+        && optStr(data, 'previousGPA', 10)
+        && optStr(data, 'previousLetterGrade', 10)
+        && optStr(data, 'previousTotalMarks', 20)
+        && optStr(data, 'previousOfficialTotalMarks', 20)
+        && optStr(data, 'previousResultStatus', 30)
+        && optStr(data, 'previousFourthSubject', 80)
+        && optStr(data, 'previousCollectionDate', 40)
+        && optStr(data, 'previousVerificationStatus', 30)
+        && optSubjectList(data, 'previousSubjects')
+        && optStr(data, 'supplementaryYear', 10)
+        && optStr(data, 'supplementaryExamName', 100)
+        && optStr(data, 'supplementaryInstitution', 180)
+        && optStr(data, 'supplementaryRegistration', 30)
+        && optStr(data, 'supplementaryName', 140)
+        && optStr(data, 'latestGPA', 10)
+        && optStr(data, 'supplementaryLetterGrade', 10)
+        && optStr(data, 'supplementaryTotalMarks', 20)
+        && optStr(data, 'supplementaryOfficialTotalMarks', 20)
+        && optStr(data, 'supplementaryResultStatus', 30)
+        && optStr(data, 'supplementaryFourthSubject', 80)
+        && optStr(data, 'supplementaryCollectionDate', 40)
+        && optStr(data, 'supplementaryVerificationStatus', 30)
+        && optSubjectList(data, 'supplementarySubjects')
+        && optStr(data, 'dataMismatchNote', 300);
+    }
+
+    function isValidAccessLog(data) {
+      let requiredKeys = ['roll', 'studentName', 'resultType', 'resultChanged', 'accessedAt', 'accessStatus'];
+      let allowedKeys = ['roll', 'studentName', 'resultType', 'resultChanged', 'resultStatus', 'accessedAt', 'accessStatus'];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && isValidRoll(data.roll)
+        && data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 140
+        && data.resultType is string && data.resultType in ['PREVIOUS', 'SUPPLEMENTARY', 'BOTH']
+        && data.resultChanged is bool
+        && data.accessedAt is timestamp
+        && data.accessStatus == 'VIEWED'
+        && optStr(data, 'resultStatus', 30);
+    }
+
+    function isValidBackupRecord(data) {
+      let requiredKeys = ['backupDate', 'totalRecords', 'backupStatus', 'storageLocation', 'format', 'triggeredBy'];
+      let allowedKeys = ['backupDate', 'totalRecords', 'backupStatus', 'storageLocation', 'format', 'triggeredBy', 'checksum'];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(allowedKeys)
+        && data.backupDate is timestamp
+        && data.totalRecords is number && data.totalRecords >= 0 && data.totalRecords <= 1000000
+        && data.backupStatus is string && data.backupStatus in ['COMPLETED', 'FAILED', 'IN_PROGRESS']
+        && data.storageLocation is string && data.storageLocation.size() >= 1 && data.storageLocation.size() <= 300
+        && data.format is string && data.format in ['JSON', 'CSV', 'JSON+CSV']
+        && data.triggeredBy is string && data.triggeredBy in ['SCHEDULED', 'MANUAL_ADMIN']
+        && optStr(data, 'checksum', 128);
+    }
+
+    function isValidImportBatch(data) {
+      let requiredKeys = [
+        'uploadedAt', 'uploadedBy', 'datasetLabel', 'totalRecords',
+        'changedCount', 'unchangedCount', 'duplicateCount', 'mismatchCount',
+        'overwriteConfirmed'
+      ];
+      return data.keys().hasAll(requiredKeys)
+        && data.keys().hasOnly(requiredKeys)
+        && data.uploadedAt is timestamp
+        && data.uploadedBy is string && data.uploadedBy.size() >= 1 && data.uploadedBy.size() <= 128
+        && data.datasetLabel is string && data.datasetLabel.size() >= 1 && data.datasetLabel.size() <= 160
+        && data.totalRecords is number && data.totalRecords >= 0 && data.totalRecords <= 100000
+        && data.changedCount is number && data.changedCount >= 0 && data.changedCount <= 100000
+        && data.unchangedCount is number && data.unchangedCount >= 0 && data.unchangedCount <= 100000
+        && data.duplicateCount is number && data.duplicateCount >= 0 && data.duplicateCount <= 100000
+        && data.mismatchCount is number && data.mismatchCount >= 0 && data.mismatchCount <= 100000
+        && data.overwriteConfirmed is bool;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+    match /students/{roll} {
+      // Exact single-document lookup by valid HSC Roll Number only;
+      // public collection listing/enumeration is strictly denied.
+      allow get: if isValidId(roll) && isValidRoll(roll);
+      allow list: if isAdmin();
+
+      // Only verified administrators importing validated datasets may write.
+      // Deleting student records is strictly forbidden.
+      allow create: if isAdmin()
+        && isValidId(roll)
+        && isValidRoll(roll)
+        && isValidStudent(incoming())
+        && incoming().roll == roll
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(roll)
+        && isValidRoll(roll)
+        && isValidStudent(incoming())
+        && incoming().roll == existing().roll
+        && incoming().updatedBy == request.auth.uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'registration', 'board', 'institution', 'eiin',
+          'group', 'fatherName', 'motherName', 'session', 'candidateType',
+          'previousYear', 'previousExamName', 'previousGPA', 'previousLetterGrade',
+          'previousTotalMarks', 'previousOfficialTotalMarks', 'previousResultStatus',
+          'previousFourthSubject', 'previousCollectionDate', 'previousVerificationStatus',
+          'previousSubjects', 'hasPrevious', 'hasSupplementary',
+          'supplementaryYear', 'supplementaryExamName', 'supplementaryInstitution',
+          'supplementaryRegistration', 'supplementaryName',
+          'latestGPA', 'supplementaryLetterGrade',
+          'supplementaryTotalMarks', 'supplementaryOfficialTotalMarks',
+          'supplementaryResultStatus', 'supplementaryFourthSubject',
+          'supplementaryCollectionDate', 'supplementaryVerificationStatus',
+          'supplementarySubjects',
+          'resultChanged', 'resultStatus', 'dataMismatchFlag', 'dataMismatchNote',
+          'updatedAt', 'updatedBy'
+        ]);
+
+      allow delete: if false;
+    }
+
+    match /resultAccessLogs/{logId} {
+      // Access logs are strictly admin-only readable and immutable once created.
+      allow get, list: if isAdmin();
+
+      allow create: if isValidId(logId)
+        && isValidAccessLog(incoming())
+        && incoming().accessedAt == request.time
+        && exists(/databases/$(database)/documents/students/$(incoming().roll));
+
+      allow update, delete: if false;
+    }
+
+    match /systemBackups/{backupId} {
+      allow get, list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(backupId)
+        && isValidBackupRecord(incoming())
+        && incoming().backupDate == request.time;
+
+      allow update, delete: if false;
+    }
+
+    match /importBatches/{batchId} {
+      allow get, list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(batchId)
+        && isValidImportBatch(incoming())
+        && incoming().uploadedBy == request.auth.uid
+        && incoming().uploadedAt == request.time;
+
+      allow update, delete: if false;
+    }
+
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+  }
+}

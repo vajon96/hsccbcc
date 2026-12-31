@@ -1,0 +1,223 @@
+/* ==========================================================================
+   A4 Portrait Print & Save-as-PDF Stylesheet
+   Modes: body.print-previous | body.print-supplementary | body.print-both
+   ========================================================================== */
+
+@page {
+  size: A4 portrait;
+  margin: 12mm;
+}
+
+@media print {
+  /* Override flex layout on body so page breaks work reliably in all browsers */
+  html, body {
+    display: block !important;
+    min-height: 0 !important;
+    height: auto !important;
+    width: 100% !important;
+    background: #FFFFFF !important;
+    color: #000000 !important;
+    font-size: 10.5px !important;
+    line-height: 1.32 !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  /* Hide ALL website chrome, navigation, forms, toolbars, about section, and footers */
+  .site-header,
+  .hero-section,
+  .guidance-grid,
+  .print-toolbar,
+  .result-status-banner,
+  .official-verify-section,
+  .about-portal-section,
+  .site-footer,
+  .no-print,
+  .section-header,
+  .modal-backdrop {
+    display: none !important;
+  }
+
+  .main-content,
+  .container,
+  #resultSection {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .marksheets-grid {
+    display: block !important;
+    width: 100% !important;
+  }
+
+  .marksheet-card {
+    display: block !important;
+    width: 100% !important;
+    box-shadow: none !important;
+    border: 1.5px solid #0B1F3A !important;
+    border-radius: 0 !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #FFFFFF !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .marksheet-card::before {
+    inset: 4px !important;
+    border: 1px solid #C29A34 !important;
+  }
+
+  .marksheet-header {
+    background: #0B1F3A !important;
+    color: #FFFFFF !important;
+    border-bottom: 3px solid #C29A34 !important;
+    padding: 14px 18px !important;
+    margin: 0 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .marksheet-college {
+    color: #FFFFFF !important;
+  }
+
+  .marksheet-exam-heading {
+    color: #E0C67B !important;
+  }
+
+  .marksheet-type {
+    color: #FFFFFF !important;
+  }
+
+  .marksheet-board-line {
+    color: rgba(255, 255, 255, 0.85) !important;
+  }
+
+  .marksheet-crest {
+    width: 52px !important;
+    height: 52px !important;
+  }
+
+  .marksheet-body {
+    padding: 14px 18px 16px !important;
+  }
+
+  .marksheet-info-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+    gap: 0 !important;
+    margin-bottom: 12px !important;
+  }
+
+  .info-item {
+    padding: 4px 8px !important;
+  }
+
+  .marksheet-section-label {
+    margin: 10px 0 5px !important;
+    font-size: 9.5px !important;
+  }
+
+  .marksheet-table-scroll {
+    overflow: visible !important;
+    width: 100% !important;
+  }
+
+  .subjects-table {
+    font-size: 10px !important;
+    margin-bottom: 12px !important;
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .subjects-table tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  .subjects-table th,
+  .subjects-table td {
+    padding: 5px 7px !important;
+  }
+
+  .subjects-table th {
+    background: #0B1F3A !important;
+    color: #FFFFFF !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .subjects-table tbody tr.row-changed {
+    background: #ECF7F2 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .marksheet-summary-row {
+    background: #FDFBF4 !important;
+    border-color: #C29A34 !important;
+    padding: 10px 12px !important;
+    margin-top: 10px !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .marksheet-footer {
+    margin-top: 12px !important;
+    padding-top: 8px !important;
+  }
+
+  .no-update-panel {
+    display: none !important;
+  }
+
+  /* Print mode filtering */
+  body.print-previous #supplementaryMarksheetCard {
+    display: none !important;
+  }
+
+  body.print-supplementary #previousMarksheetCard {
+    display: none !important;
+  }
+
+  body.print-both #previousMarksheetCard {
+    break-after: page;
+    page-break-after: always;
+  }
+
+  body.print-both #supplementaryMarksheetCard {
+    break-before: page;
+    page-break-before: always;
+    margin-top: 0 !important;
+  }
+
+  /* Show compact status notice only when printing an unchanged student's previous marksheet */
+  body.print-previous .print-status-notice {
+    display: block !important;
+    margin-top: 12px !important;
+    padding: 8px 11px !important;
+    border: 1px solid #BFD5EC !important;
+    background: #EEF4FB !important;
+    color: #16477E !important;
+    font-size: 9.5px !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-doc-meta {
+    display: block !important;
+    font-size: 8.5px;
+    color: #444444;
+    text-align: center;
+    margin-top: 8px;
+  }
+}
+
+.print-doc-meta,
+.print-status-notice {
+  display: none;
+}

@@ -1,0 +1,6 @@
+{
+  "name": "Cox's Bazar City College - HSC Supplementary Result Portal",
+  "description": "Official HSC Supplementary Examination Result and Marksheet Portal for Cox's Bazar City College with side-by-side marksheet comparison, A4 printing, Bengali/English support, Excel import, monthly cloud backups, and read-only admin monitoring.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,53 @@
+{
+  "indexes": [
+    {
+      "collectionGroup": "resultAccessLogs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "resultChanged", "order": "ASCENDING" },
+        { "fieldPath": "accessedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "resultAccessLogs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "roll", "order": "ASCENDING" },
+        { "fieldPath": "accessedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "resultAccessLogs",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "resultType", "order": "ASCENDING" },
+        { "fieldPath": "accessedAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "students",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "group", "order": "ASCENDING" },
+        { "fieldPath": "roll", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "students",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "resultChanged", "order": "ASCENDING" },
+        { "fieldPath": "roll", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "students",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "resultStatus", "order": "ASCENDING" },
+        { "fieldPath": "roll", "order": "ASCENDING" }
+      ]
+    }
+  ],
+  "fieldOverrides": []
+}

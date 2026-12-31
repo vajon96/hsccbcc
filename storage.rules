@@ -1,0 +1,11 @@
+rules_version = '2';
+
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny everything in Storage; monthly backups are strictly private
+    // and written/read only through authorized Cloud Functions.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

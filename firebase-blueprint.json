@@ -1,0 +1,137 @@
+{
+  "entities": {
+    "Student": {
+      "title": "Student",
+      "description": "Combined HSC previous and supplementary examination record keyed by HSC Roll Number.",
+      "type": "object",
+      "properties": {
+        "roll": { "type": "string", "minLength": 5, "maxLength": 10, "pattern": "^[0-9]{5,10}$", "description": "HSC Roll Number (document ID)." },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140, "description": "Student full name." },
+        "registration": { "type": "string", "maxLength": 30, "description": "Board registration number." },
+        "board": { "type": "string", "maxLength": 60, "description": "Education board name." },
+        "institution": { "type": "string", "maxLength": 180, "description": "Institution name from previous record." },
+        "eiin": { "type": "string", "maxLength": 20, "description": "Institution EIIN if available." },
+        "group": { "type": "string", "maxLength": 40, "description": "Academic group (Science, Humanities, Business Studies)." },
+        "fatherName": { "type": "string", "maxLength": 140 },
+        "motherName": { "type": "string", "maxLength": 140 },
+        "session": { "type": "string", "maxLength": 30 },
+        "candidateType": { "type": "string", "maxLength": 40 },
+        "previousYear": { "type": "string", "maxLength": 10 },
+        "previousExamName": { "type": "string", "maxLength": 100 },
+        "previousGPA": { "type": "string", "maxLength": 10 },
+        "previousLetterGrade": { "type": "string", "maxLength": 10 },
+        "previousTotalMarks": { "type": "string", "maxLength": 20 },
+        "previousOfficialTotalMarks": { "type": "string", "maxLength": 20 },
+        "previousResultStatus": { "type": "string", "maxLength": 30 },
+        "previousFourthSubject": { "type": "string", "maxLength": 80 },
+        "previousCollectionDate": { "type": "string", "maxLength": 40 },
+        "previousVerificationStatus": { "type": "string", "maxLength": 30 },
+        "previousSubjects": { "type": "array", "description": "Bounded array of up to 20 subject mark/grade objects." },
+        "hasPrevious": { "type": "boolean" },
+        "hasSupplementary": { "type": "boolean" },
+        "supplementaryYear": { "type": "string", "maxLength": 10 },
+        "supplementaryExamName": { "type": "string", "maxLength": 100 },
+        "supplementaryInstitution": { "type": "string", "maxLength": 180 },
+        "supplementaryRegistration": { "type": "string", "maxLength": 30 },
+        "supplementaryName": { "type": "string", "maxLength": 140 },
+        "latestGPA": { "type": "string", "maxLength": 10 },
+        "supplementaryLetterGrade": { "type": "string", "maxLength": 10 },
+        "supplementaryTotalMarks": { "type": "string", "maxLength": 20 },
+        "supplementaryOfficialTotalMarks": { "type": "string", "maxLength": 20 },
+        "supplementaryResultStatus": { "type": "string", "maxLength": 30 },
+        "supplementaryFourthSubject": { "type": "string", "maxLength": 80 },
+        "supplementaryCollectionDate": { "type": "string", "maxLength": 40 },
+        "supplementaryVerificationStatus": { "type": "string", "maxLength": 30 },
+        "supplementarySubjects": { "type": "array", "description": "Bounded array of up to 20 supplementary subject mark/grade objects." },
+        "resultChanged": { "type": "boolean", "description": "True if supplementary record changed student result." },
+        "resultStatus": { "type": "string", "enum": ["PASSED", "FAILED", "ABSENT", "WITHHELD", "NOT_AVAILABLE"] },
+        "dataMismatchFlag": { "type": "boolean", "description": "True when roll matched another student/institution record requiring review." },
+        "dataMismatchNote": { "type": "string", "maxLength": 300 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["roll", "name", "board", "group", "hasPrevious", "hasSupplementary", "resultChanged", "resultStatus", "dataMismatchFlag", "updatedAt", "updatedBy"]
+    },
+    "ResultAccessLog": {
+      "title": "ResultAccessLog",
+      "description": "Immutable audit record created only when a student successfully views a matching result.",
+      "type": "object",
+      "properties": {
+        "roll": { "type": "string", "minLength": 5, "maxLength": 10, "pattern": "^[0-9]{5,10}$" },
+        "studentName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "resultType": { "type": "string", "enum": ["PREVIOUS", "SUPPLEMENTARY", "BOTH"] },
+        "resultChanged": { "type": "boolean" },
+        "resultStatus": { "type": "string", "maxLength": 30 },
+        "accessedAt": { "type": "string", "format": "date-time" },
+        "accessStatus": { "type": "string", "enum": ["VIEWED"] }
+      },
+      "required": ["roll", "studentName", "resultType", "resultChanged", "accessedAt", "accessStatus"]
+    },
+    "SystemBackup": {
+      "title": "SystemBackup",
+      "description": "Record of scheduled monthly or authorized manual backups stored in private cloud storage.",
+      "type": "object",
+      "properties": {
+        "backupDate": { "type": "string", "format": "date-time" },
+        "totalRecords": { "type": "number" },
+        "backupStatus": { "type": "string", "enum": ["COMPLETED", "FAILED", "IN_PROGRESS"] },
+        "storageLocation": { "type": "string", "maxLength": 300 },
+        "format": { "type": "string", "enum": ["JSON", "CSV", "JSON+CSV"] },
+        "triggeredBy": { "type": "string", "enum": ["SCHEDULED", "MANUAL_ADMIN"] },
+        "checksum": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["backupDate", "totalRecords", "backupStatus", "storageLocation", "format", "triggeredBy"]
+    },
+    "ImportBatch": {
+      "title": "ImportBatch",
+      "description": "Immutable history of validated administrator Excel imports.",
+      "type": "object",
+      "properties": {
+        "uploadedAt": { "type": "string", "format": "date-time" },
+        "uploadedBy": { "type": "string", "maxLength": 128 },
+        "datasetLabel": { "type": "string", "maxLength": 160 },
+        "totalRecords": { "type": "number" },
+        "changedCount": { "type": "number" },
+        "unchangedCount": { "type": "number" },
+        "duplicateCount": { "type": "number" },
+        "mismatchCount": { "type": "number" },
+        "overwriteConfirmed": { "type": "boolean" }
+      },
+      "required": ["uploadedAt", "uploadedBy", "datasetLabel", "totalRecords", "changedCount", "unchangedCount", "duplicateCount", "mismatchCount", "overwriteConfirmed"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Trusted administrator membership registry managed outside client writes.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "adminId": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["SUPER_ADMIN", "MONITOR_ADMIN"] }
+      },
+      "required": ["uid", "adminId", "email", "role"]
+    }
+  },
+  "firestore": {
+    "/students/{roll}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Single-document public read by exact HSC Roll Number; collection list, create, and update restricted to verified admins; deletes forbidden."
+    },
+    "/resultAccessLogs/{logId}": {
+      "schema": { "$ref": "#/entities/ResultAccessLog" },
+      "description": "Admin-only readable access history; validated create allowed only for existing roll numbers with server timestamp."
+    },
+    "/systemBackups/{backupId}": {
+      "schema": { "$ref": "#/entities/SystemBackup" },
+      "description": "Admin-only readable backup history records generated by scheduled Cloud Functions or authorized admin export."
+    },
+    "/importBatches/{batchId}": {
+      "schema": { "$ref": "#/entities/ImportBatch" },
+      "description": "Admin-only immutable audit log of validated Excel uploads."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Trusted administrator allowlist documents."
+    }
+  }
+}
