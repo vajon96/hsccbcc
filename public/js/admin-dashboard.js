@@ -1,39 +1,16 @@
 /**
- * Cox's Bazar City College — Admin Monitoring Dashboard (READ-ONLY for Results)
+ * Cox's Bazar City College — Administrator Monitoring Dashboard (READ-ONLY for Results)
  * Pure Vanilla JavaScript (Zero Frameworks)
  *
- * Modules:
- * 1. Firebase Auth Login (Email/Password & Admin User ID CBCCHSC-SAJON-001)
- * 2. Student Result Access History (KPIs, search, date/status filters, sort, pagination)
- * 3. Excel Upload System (.xlsx/.xls/.csv/.tsv) with matching, duplicate/mismatch detection,
- *    and explicit overwrite confirmation before writing to Firestore.
- * 4. Monthly Cloud Backups history + authorized JSON/CSV snapshot download.
+ * Security:
+ * - Protected server-side (redirects to /admin.html if unauthenticated) and verified via /api/admin/me.
+ * - Uses HttpOnly session cookie + X-Requested-With CSRF header for mutating API calls.
+ * - Zero administrator emails, passwords, or tokens stored in client JS or localStorage.
  */
-import {
-  initFirebase,
-  handleFirestoreError,
-  OperationType,
-  doc,
-  getDoc,
-  getDocs,
-  collection,
-  query,
-  orderBy,
-  limit,
-  writeBatch,
-  setDoc,
-  serverTimestamp,
-  signInWithEmailAndPassword,
-  signOut,
-  onAuthStateChanged,
-} from './firebase-client.js';
 
-const ADMIN_BOOTSTRAP_EMAIL = 'sajondey102@gmail.com';
-const ADMIN_ID_ALIAS = 'CBCCHSC-SAJON-001';
 const PAGE_SIZE = 15;
+const EMPTY_PLACEHOLDER_RE = /^(-+|—+|–+|n\/a|na|null|undefined|not[_\s]?taken|none)$/i;
 
-let fb = null;
-let currentUser = null;
 let allLogs = [];
 let filteredLogs = [];
 let currentPage = 1;
@@ -66,6 +43,12 @@ function hideMsg(containerId) {
   box.classList.add('hidden');
 }
 
+function hasRealVal(v) {
+  if (v === undefined || v === null) return false;
+  const s = String(v).trim();
+  return s.length > 0 && !EMPTY_PLACEHOLDER_RE.test(s);
+}
+
 function toDateObj(ts) {
   if (!ts) return null;
   if (typeof ts.toDate === 'function') return ts.toDate();
@@ -92,16 +75,23 @@ function isoDay(d) {
   return `${yyyy}-${mm}-${dd}`;
 }
 
-async function verifyIsAuthorizedAdmin(user) {
-  if (!user || !user.emailVerified || !user.email) return false;
-  if (user.email.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL) return true;
-  try {
-    const snap = await getDoc(doc(fb.db, 'admins', user.uid));
-    return snap.exists();
-  } catch (err) {
-    handleFirestoreError(err, OperationType.GET, `admins/${user.uid}`);
-    return false;
+async function apiFetch(url, options = {}) {
+  const method = String(options.method || 'GET').toUpperCase();
+  const headers = { ...(options.headers || {}) };
+  if (method !== 'GET' && method !== 'HEAD') {
+    headers['X-Requested-With'] = 'XMLHttpRequest';
   }
+  const res = await fetch(url, {
+    ...options,
+    method,
+    credentials: 'same-origin',
+    headers,
+  });
+  if (res.status === 401 || res.status === 403) {
+    window.location.replace('/admin.html');
+    throw new Error('Administrator session expired. Redirecting to login.');
+  }
+  return res;
 }
 
 // ---------------------------------------------------------------------------
@@ -109,7 +99,9 @@ async function verifyIsAuthorizedAdmin(user) {
 // ---------------------------------------------------------------------------
 function switchTab(tabId) {
   document.querySelectorAll('.admin-tab-btn').forEach((btn) => {
-    btn.classList.toggle('active', btn.getAttribute('data-tab') === tabId);
+    const active = btn.getAttribute('data-tab') === tabId;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', String(active));
   });
   document.querySelectorAll('.admin-tab-panel').forEach((panel) => {
     panel.classList.toggle('hidden', panel.id !== tabId);
@@ -122,66 +114,89 @@ function switchTab(tabId) {
 }
 
 // ---------------------------------------------------------------------------
+// Dashboard KPIs (Imported Firestore Dataset + Access Monitoring)
+// ---------------------------------------------------------------------------
+async function loadDashboardStats() {
+  try {
+    const res = await apiFetch('/api/admin/stats', { headers: { Accept: 'application/json' } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      showMsg('dashboardAlert', data.error || 'Unable to load dashboard statistics.', 'danger');
+      return;
+    }
+
+    const fs = data.firestore || {};
+    const acc = data.access || {};
+    const totalImported = Number(fs.totalImportedStudents || 0);
+    const datasetIndexCount = Number(data.datasetIndexCount || 0);
+
+    document.getElementById('kpiImportedTotal').textContent = String(totalImported);
+    document.getElementById('kpiImportedPrev').textContent = String(fs.previousResultsCount ?? 0);
+    document.getElementById('kpiImportedSupp').textContent = String(fs.supplementaryResultsCount ?? 0);
+    document.getElementById('kpiImportedSplit').textContent = `${fs.changedResultsCount ?? 0} / ${fs.unchangedResultsCount ?? 0}`;
+
+    const hintEl = document.getElementById('kpiDatasetHint');
+    if (hintEl) {
+      if (totalImported === 0 && datasetIndexCount > 0) {
+        hintEl.textContent = `Fallback index active (${datasetIndexCount}). Use Excel Upload to publish to Firestore.`;
+        hintEl.classList.remove('hidden');
+      } else {
+        hintEl.textContent = fs.mismatchCount ? `${fs.mismatchCount} mismatch(es) flagged` : 'Synced with Firestore';
+        hintEl.classList.remove('hidden');
+      }
+    }
+
+    document.getElementById('kpiTotalViews').textContent = String(acc.totalResultViews ?? 0);
+    document.getElementById('kpiUniqueStudents').textContent = String(acc.uniqueStudentsViewed ?? 0);
+    document.getElementById('kpiChangedViewed').textContent = String(acc.changedViews ?? 0);
+    document.getElementById('kpiUnchangedViewed').textContent = String(acc.unchangedViews ?? 0);
+  } catch (err) {
+    if (!String(err?.message || '').includes('Redirecting')) {
+      showMsg('dashboardAlert', 'Unable to load dashboard statistics from Firestore.', 'danger');
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
 // TAB 1: STUDENT RESULT ACCESS HISTORY (STRICT READ-ONLY)
 // ---------------------------------------------------------------------------
 async function loadAccessHistory() {
   const tbody = document.getElementById('accessLogsTbody');
   tbody.innerHTML = '';
-  const tr = el('tr');
-  const td = el('td', '', 'Loading access history...');
-  td.colSpan = 6;
-  tr.appendChild(td);
-  tbody.appendChild(tr);
+  const loadingTr = el('tr');
+  const loadingTd = el('td', '', 'Loading access history...');
+  loadingTd.colSpan = 6;
+  loadingTr.appendChild(loadingTd);
+  tbody.appendChild(loadingTr);
 
   try {
-    const q = query(
-      collection(fb.db, 'resultAccessLogs'),
-      orderBy('accessedAt', 'desc'),
-      limit(500),
-    );
-    const snap = await getDocs(q);
-    allLogs = snap.docs.map((d) => {
-      const data = d.data();
-      const dt = toDateObj(data.accessedAt);
+    const res = await apiFetch('/api/admin/access-logs', { headers: { Accept: 'application/json' } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Unable to load access history.');
+
+    allLogs = (data.logs || []).map((row) => {
+      const dt = toDateObj(row.accessedAt);
       return {
-        id: d.id,
-        roll: data.roll || '—',
-        studentName: data.studentName || '—',
-        resultChanged: Boolean(data.resultChanged),
-        resultType: data.resultType || 'PREVIOUS',
-        resultStatus: data.resultStatus || 'NOT_AVAILABLE',
+        id: row.id,
+        roll: row.roll || '—',
+        studentName: row.studentName || '—',
+        resultChanged: Boolean(row.resultChanged),
+        resultType: row.resultType || 'PREVIOUS',
+        resultStatus: row.resultStatus || 'NOT_AVAILABLE',
         accessedAt: dt,
         isoDay: isoDay(dt),
       };
     });
 
-    updateAccessKpis(allLogs);
     applyLogFilters();
   } catch (err) {
     tbody.innerHTML = '';
     const errRow = el('tr');
-    const errTd = el('td', 'status-text danger', 'Unable to load access history. Verify administrator permissions and Firestore rules.');
+    const errTd = el('td', 'status-text danger', err.message || 'Unable to load access history.');
     errTd.colSpan = 6;
     errRow.appendChild(errTd);
     tbody.appendChild(errRow);
-    handleFirestoreError(err, OperationType.LIST, 'resultAccessLogs');
   }
-}
-
-function updateAccessKpis(logs) {
-  const total = logs.length;
-  const uniqueRolls = new Set(logs.map((l) => l.roll)).size;
-  const changed = logs.filter((l) => l.resultChanged).length;
-  const unchanged = logs.filter((l) => !l.resultChanged).length;
-  const prevViews = logs.filter((l) => l.resultType === 'PREVIOUS' || l.resultType === 'BOTH').length;
-  const suppViews = logs.filter((l) => l.resultType === 'SUPPLEMENTARY' || l.resultType === 'BOTH').length;
-
-  document.getElementById('kpiTotalSearches').textContent = String(total);
-  document.getElementById('kpiUniqueRolls').textContent = String(uniqueRolls);
-  document.getElementById('kpiChangedViewed').textContent = String(changed);
-  document.getElementById('kpiUnchangedViewed').textContent = String(unchanged);
-  document.getElementById('kpiPrevViews').textContent = String(prevViews);
-  document.getElementById('kpiSuppViews').textContent = String(suppViews);
 }
 
 function applyLogFilters() {
@@ -263,14 +278,6 @@ function renderLogsTable() {
 // ---------------------------------------------------------------------------
 // TAB 2: EXCEL UPLOAD SYSTEM (Matching, Duplicate & Mismatch Detection)
 // ---------------------------------------------------------------------------
-const EMPTY_PLACEHOLDER_RE = /^(-+|—+|–+|n\/a|na|null|undefined|not[_\s]?taken|none)$/i;
-
-function hasRealVal(v) {
-  if (v === undefined || v === null) return false;
-  const s = String(v).trim();
-  return s.length > 0 && !EMPTY_PLACEHOLDER_RE.test(s);
-}
-
 function subjectsDiffer(prevSubjs = [], suppSubjs = []) {
   if (!Array.isArray(suppSubjs) || suppSubjs.length === 0) return false;
   const prevMap = new Map(prevSubjs.map((s) => [String(s.code), s]));
@@ -293,15 +300,15 @@ function buildMergedPreview() {
   const dupSet = new Set();
 
   if (prevDataset) {
-    prevDataset.summary.duplicateRolls.forEach((r) => dupSet.add(r));
-    for (const r of prevDataset.records) {
+    (prevDataset.summary?.duplicateRolls || []).forEach((r) => dupSet.add(r));
+    for (const r of prevDataset.records || []) {
       if (r.roll && !prevMap.has(r.roll)) prevMap.set(r.roll, r);
     }
   }
 
   if (suppDataset) {
-    suppDataset.summary.duplicateRolls.forEach((r) => dupSet.add(r));
-    for (const r of suppDataset.records) {
+    (suppDataset.summary?.duplicateRolls || []).forEach((r) => dupSet.add(r));
+    for (const r of suppDataset.records || []) {
       if (r.roll && !suppMap.has(r.roll)) suppMap.set(r.roll, r);
     }
   }
@@ -353,7 +360,6 @@ function buildMergedPreview() {
       const totalChanged = hasRealVal(s.calculatedTotalMarks) && hasRealVal(p.calculatedTotalMarks) && s.calculatedTotalMarks !== p.calculatedTotalMarks;
       resultChanged = gpaChanged || statusChanged || totalChanged || subjectsDiffer(actualPrevSubjs, actualSuppSubjs);
     } else if (!p && s && !dataMismatchFlag) {
-      // Supplementary-only upload before previous sheet is imported
       resultChanged = true;
     }
 
@@ -423,7 +429,6 @@ function renderUploadPreview() {
     tr.appendChild(el('td', 'mono', r.roll));
     tr.appendChild(el('td', '', r.name || '—'));
 
-    // Inline group mapping dropdown if Group is missing (never guess automatically)
     const groupTd = el('td', '');
     if (hasRealVal(r.group)) {
       groupTd.textContent = r.group;
@@ -494,16 +499,14 @@ async function uploadFileForParse(file, target) {
   statusEl.textContent = 'Parsing file...';
 
   try {
-    const token = await currentUser.getIdToken();
     const formData = new FormData();
     formData.append('file', file);
 
-    const res = await fetch('/api/admin/parse-dataset', {
+    const res = await apiFetch('/api/admin/parse-dataset', {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
       body: formData,
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Failed to parse spreadsheet.');
 
     if (target === 'previous') {
@@ -526,12 +529,8 @@ async function loadBundledSupplementary() {
   statusEl.textContent = 'Loading attached supplementary dataset...';
 
   try {
-    const token = await currentUser.getIdToken();
-    const res = await fetch('/api/admin/load-bundled-supplementary', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const data = await res.json();
+    const res = await apiFetch('/api/admin/load-bundled-supplementary', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || 'Could not load attached dataset.');
     suppDataset = data;
     statusEl.textContent = `Loaded ${data.summary.totalRows} rows (${data.fileName}) · ${data.summary.otherInstitutionCount} institution mismatch(es) flagged`;
@@ -552,11 +551,9 @@ async function loadBothBundledDatasets() {
   suppStatus.textContent = 'Loading attached supplementary HSC 2026 dataset...';
 
   try {
-    const token = await currentUser.getIdToken();
-    const headers = { Authorization: `Bearer ${token}` };
     const [prevRes, suppRes] = await Promise.all([
-      fetch('/api/admin/load-bundled-previous', { method: 'POST', headers }),
-      fetch('/api/admin/load-bundled-supplementary', { method: 'POST', headers }),
+      apiFetch('/api/admin/load-bundled-previous', { method: 'POST' }),
+      apiFetch('/api/admin/load-bundled-supplementary', { method: 'POST' }),
     ]);
 
     const [prevData, suppData] = await Promise.all([prevRes.json(), suppRes.json()]);
@@ -568,7 +565,11 @@ async function loadBothBundledDatasets() {
     prevStatus.textContent = `Loaded ${prevData.summary.totalRows} rows (${prevData.fileName})`;
     suppStatus.textContent = `Loaded ${suppData.summary.totalRows} rows (${suppData.fileName}) · ${suppData.summary.otherInstitutionCount} institution mismatch(es) flagged`;
     buildMergedPreview();
-    showMsg('uploadAlert', `Matched ${prevData.summary.totalRows} previous records with ${suppData.summary.totalRows} supplementary records. Review mismatches and click "Review & Publish to Firestore" to save permanently.`, 'success');
+    showMsg(
+      'uploadAlert',
+      `Matched ${prevData.summary.totalRows} previous records with ${suppData.summary.totalRows} supplementary records. Review mismatches and click "Review & Publish to Firestore" to save permanently.`,
+      'success',
+    );
   } catch (err) {
     prevStatus.textContent = '';
     suppStatus.textContent = '';
@@ -578,12 +579,19 @@ async function loadBothBundledDatasets() {
   }
 }
 
-function buildStudentDocPayload(r) {
+function buildFlattenedPublishRecord(r) {
   const payload = {
     roll: r.roll,
     name: r.name,
     board: r.board || 'Chattogram',
-    group: r.group || 'N/A',
+    group: r.group,
+    registration: r.registration,
+    institution: r.institution,
+    eiin: r.eiin,
+    fatherName: r.fatherName,
+    motherName: r.motherName,
+    session: r.session,
+    candidateType: r.candidateType,
     hasPrevious: Boolean(r.hasPrevious),
     hasSupplementary: Boolean(r.hasSupplementary),
     resultChanged: Boolean(r.resultChanged),
@@ -591,55 +599,40 @@ function buildStudentDocPayload(r) {
       ? r.resultStatus
       : 'NOT_AVAILABLE',
     dataMismatchFlag: Boolean(r.dataMismatchFlag),
-    updatedAt: serverTimestamp(),
-    updatedBy: currentUser.uid,
+    dataMismatchNote: r.dataMismatchNote || '',
+    isDuplicate: Boolean(r.isDuplicate),
   };
-
-  const optAssign = (key, val, maxLen = 180) => {
-    if (val !== undefined && val !== null && String(val).trim() !== '') {
-      payload[key] = String(val).trim().slice(0, maxLen);
-    }
-  };
-
-  optAssign('registration', r.registration, 30);
-  optAssign('institution', r.institution, 180);
-  optAssign('eiin', r.eiin, 20);
-  optAssign('fatherName', r.fatherName, 140);
-  optAssign('motherName', r.motherName, 140);
-  optAssign('session', r.session, 30);
-  optAssign('candidateType', r.candidateType, 40);
-  optAssign('dataMismatchNote', r.dataMismatchNote, 300);
 
   if (r.previous) {
-    optAssign('previousYear', r.previous.year, 10);
-    optAssign('previousExamName', r.previous.examName, 100);
-    optAssign('previousGPA', r.previous.gpa, 10);
-    optAssign('previousLetterGrade', r.previous.letterGrade, 10);
-    optAssign('previousTotalMarks', r.previous.calculatedTotalMarks, 20);
-    optAssign('previousOfficialTotalMarks', r.previous.officialTotalMarks, 20);
-    optAssign('previousResultStatus', r.previous.resultStatus, 30);
-    optAssign('previousFourthSubject', r.previous.fourthSubject, 80);
-    optAssign('previousCollectionDate', r.previous.collectionDate, 40);
-    optAssign('previousVerificationStatus', r.previous.verificationStatus, 30);
+    payload.previousYear = r.previous.year;
+    payload.previousExamName = r.previous.examName;
+    payload.previousGPA = r.previous.gpa;
+    payload.previousLetterGrade = r.previous.letterGrade;
+    payload.previousTotalMarks = r.previous.calculatedTotalMarks;
+    payload.previousOfficialTotalMarks = r.previous.officialTotalMarks;
+    payload.previousResultStatus = r.previous.resultStatus;
+    payload.previousFourthSubject = r.previous.fourthSubject;
+    payload.previousCollectionDate = r.previous.collectionDate;
+    payload.previousVerificationStatus = r.previous.verificationStatus;
     if (Array.isArray(r.previous.subjects)) {
       payload.previousSubjects = r.previous.subjects.slice(0, 20);
     }
   }
 
   if (r.supplementary) {
-    optAssign('supplementaryYear', r.supplementary.year, 10);
-    optAssign('supplementaryExamName', r.supplementary.examName, 100);
-    optAssign('supplementaryInstitution', r.supplementary.institution, 180);
-    optAssign('supplementaryRegistration', r.supplementary.registration, 30);
-    optAssign('supplementaryName', r.supplementary.name, 140);
-    optAssign('latestGPA', r.supplementary.gpa, 10);
-    optAssign('supplementaryLetterGrade', r.supplementary.letterGrade, 10);
-    optAssign('supplementaryTotalMarks', r.supplementary.calculatedTotalMarks, 20);
-    optAssign('supplementaryOfficialTotalMarks', r.supplementary.officialTotalMarks, 20);
-    optAssign('supplementaryResultStatus', r.supplementary.resultStatus, 30);
-    optAssign('supplementaryFourthSubject', r.supplementary.fourthSubject, 80);
-    optAssign('supplementaryCollectionDate', r.supplementary.collectionDate, 40);
-    optAssign('supplementaryVerificationStatus', r.supplementary.verificationStatus, 30);
+    payload.supplementaryYear = r.supplementary.year;
+    payload.supplementaryExamName = r.supplementary.examName;
+    payload.supplementaryInstitution = r.supplementary.institution;
+    payload.supplementaryRegistration = r.supplementary.registration;
+    payload.supplementaryName = r.supplementary.name;
+    payload.latestGPA = r.supplementary.gpa;
+    payload.supplementaryLetterGrade = r.supplementary.letterGrade;
+    payload.supplementaryTotalMarks = r.supplementary.calculatedTotalMarks;
+    payload.supplementaryOfficialTotalMarks = r.supplementary.officialTotalMarks;
+    payload.supplementaryResultStatus = r.supplementary.resultStatus;
+    payload.supplementaryFourthSubject = r.supplementary.fourthSubject;
+    payload.supplementaryCollectionDate = r.supplementary.collectionDate;
+    payload.supplementaryVerificationStatus = r.supplementary.verificationStatus;
     if (Array.isArray(r.supplementary.subjects)) {
       const prevMap = new Map((r.previous?.subjects || []).map((ps) => [String(ps.code), ps]));
       payload.supplementarySubjects = r.supplementary.subjects.slice(0, 20).map((ss) => {
@@ -682,44 +675,42 @@ async function commitPublishedDataset() {
   publishBtn.disabled = true;
   closeOverwriteModal();
   progressWrap.classList.remove('hidden');
+  progressFill.style.width = '35%';
+  progressLabel.textContent = `Publishing ${validRows.length} validated student records to Firestore...`;
   hideMsg('uploadAlert');
 
-  const CHUNK = 200;
-  let written = 0;
-
   try {
-    for (let i = 0; i < validRows.length; i += CHUNK) {
-      const slice = validRows.slice(i, i + CHUNK);
-      const batch = writeBatch(fb.db);
-      for (const r of slice) {
-        batch.set(doc(fb.db, 'students', r.roll), buildStudentDocPayload(r));
-      }
-      await batch.commit();
-      written += slice.length;
-      const pct = Math.round((written / validRows.length) * 100);
-      progressFill.style.width = `${pct}%`;
-      progressLabel.textContent = `Published ${written} of ${validRows.length} records (${pct}%)`;
-    }
-
-    const batchId = `imp_${Date.now()}`;
     const datasetLabel = [prevDataset?.fileName, suppDataset?.fileName].filter(Boolean).join(' + ') || 'Excel Import';
-    await setDoc(doc(fb.db, 'importBatches', batchId), {
-      uploadedAt: serverTimestamp(),
-      uploadedBy: currentUser.uid,
-      datasetLabel: datasetLabel.slice(0, 160),
-      totalRecords: validRows.length,
-      changedCount: validRows.filter((r) => r.resultChanged && !r.dataMismatchFlag).length,
-      unchangedCount: validRows.filter((r) => !r.resultChanged && !r.dataMismatchFlag).length,
-      duplicateCount: validRows.filter((r) => r.isDuplicate).length,
-      mismatchCount: validRows.filter((r) => r.dataMismatchFlag).length,
-      overwriteConfirmed: true,
+    const res = await apiFetch('/api/admin/publish-dataset', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        records: validRows.map(buildFlattenedPublishRecord),
+        datasetLabel,
+        overwriteConfirmed: true,
+      }),
     });
 
-    showMsg('uploadAlert', `Successfully published ${written} student records to Firestore.`, 'success');
-    await loadImportBatches();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || 'Publishing failed. Please verify administrator permissions and try again.');
+    }
+
+    progressFill.style.width = '100%';
+    progressLabel.textContent = `Published ${data.written} records (100%)`;
+    showMsg(
+      'uploadAlert',
+      `Successfully published ${data.written} student records to Firestore (${data.changedCount} changed, ${data.unchangedCount} unchanged, ${data.mismatchCount} mismatch flagged).`,
+      'success',
+    );
+    await Promise.all([loadImportBatches(), loadDashboardStats()]);
   } catch (err) {
-    showMsg('uploadAlert', 'Publishing failed. Verify your admin role and Firestore rules.', 'danger');
-    handleFirestoreError(err, OperationType.WRITE, 'students');
+    progressFill.style.width = '0%';
+    progressLabel.textContent = 'Publication failed.';
+    showMsg('uploadAlert', err.message || 'Publishing failed. Verify your admin role and Firestore rules.', 'danger');
   }
 }
 
@@ -727,9 +718,12 @@ async function loadImportBatches() {
   const tbody = document.getElementById('importHistoryTbody');
   tbody.innerHTML = '';
   try {
-    const q = query(collection(fb.db, 'importBatches'), orderBy('uploadedAt', 'desc'), limit(20));
-    const snap = await getDocs(q);
-    if (snap.empty) {
+    const res = await apiFetch('/api/admin/import-batches', { headers: { Accept: 'application/json' } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not load import batch history.');
+
+    const batches = data.batches || [];
+    if (batches.length === 0) {
       const tr = el('tr');
       const td = el('td', '', 'No import batches recorded yet.');
       td.colSpan = 6;
@@ -737,16 +731,16 @@ async function loadImportBatches() {
       tbody.appendChild(tr);
       return;
     }
-    for (const d of snap.docs) {
-      const data = d.data();
-      const dt = toDateObj(data.uploadedAt);
+
+    for (const row of batches) {
+      const dt = toDateObj(row.uploadedAt);
       const tr = el('tr');
       tr.appendChild(el('td', 'mono', dt ? `${fmtDate(dt)} ${fmtTime(dt)}` : '—'));
-      tr.appendChild(el('td', '', data.datasetLabel || '—'));
-      tr.appendChild(el('td', 'mono', String(data.totalRecords ?? 0)));
-      tr.appendChild(el('td', 'mono', String(data.changedCount ?? 0)));
-      tr.appendChild(el('td', 'mono', String(data.unchangedCount ?? 0)));
-      tr.appendChild(el('td', 'mono', String(data.mismatchCount ?? 0)));
+      tr.appendChild(el('td', '', row.datasetLabel || '—'));
+      tr.appendChild(el('td', 'mono', String(row.totalRecords ?? 0)));
+      tr.appendChild(el('td', 'mono', String(row.changedCount ?? 0)));
+      tr.appendChild(el('td', 'mono', String(row.unchangedCount ?? 0)));
+      tr.appendChild(el('td', 'mono', String(row.mismatchCount ?? 0)));
       tbody.appendChild(tr);
     }
   } catch {
@@ -765,9 +759,12 @@ async function loadBackupHistory() {
   const tbody = document.getElementById('backupHistoryTbody');
   tbody.innerHTML = '';
   try {
-    const q = query(collection(fb.db, 'systemBackups'), orderBy('backupDate', 'desc'), limit(30));
-    const snap = await getDocs(q);
-    if (snap.empty) {
+    const res = await apiFetch('/api/admin/backups', { headers: { Accept: 'application/json' } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || 'Could not load backup history.');
+
+    const backups = data.backups || [];
+    if (backups.length === 0) {
       const tr = el('tr');
       const td = el('td', '', 'No backup history recorded yet. Scheduled monthly backups run automatically once Cloud Functions are deployed.');
       td.colSpan = 6;
@@ -775,28 +772,31 @@ async function loadBackupHistory() {
       tbody.appendChild(tr);
       return;
     }
-    for (const d of snap.docs) {
-      const data = d.data();
-      const dt = toDateObj(data.backupDate);
+
+    for (const row of backups) {
+      const dt = toDateObj(row.backupDate);
       const tr = el('tr');
       tr.appendChild(el('td', 'mono', dt ? `${fmtDate(dt)} ${fmtTime(dt)}` : '—'));
-      tr.appendChild(el('td', 'mono', String(data.totalRecords ?? 0)));
-      const st = String(data.backupStatus || 'COMPLETED');
+      tr.appendChild(el('td', 'mono', String(row.totalRecords ?? 0)));
+      const st = String(row.backupStatus || 'COMPLETED');
       const stTd = el('td', '');
       stTd.appendChild(el('span', `status-text ${st === 'COMPLETED' ? 'changed' : 'danger'}`, st));
       tr.appendChild(stTd);
-      tr.appendChild(el('td', 'mono', data.format || 'JSON+CSV'));
-      tr.appendChild(el('td', '', data.triggeredBy || 'SCHEDULED'));
-      tr.appendChild(el('td', 'mono', data.storageLocation || '—'));
+      tr.appendChild(el('td', 'mono', row.format || 'JSON+CSV'));
+      tr.appendChild(el('td', '', row.triggeredBy || 'SCHEDULED'));
+      tr.appendChild(el('td', 'mono', row.storageLocation || '—'));
       tbody.appendChild(tr);
     }
-  } catch (err) {
-    handleFirestoreError(err, OperationType.LIST, 'systemBackups');
+  } catch {
+    const tr = el('tr');
+    const td = el('td', '', 'Could not load backup history.');
+    td.colSpan = 6;
+    tr.appendChild(td);
+    tbody.appendChild(tr);
   }
 }
 
-function downloadBlob(content, filename, mime) {
-  const blob = new Blob([content], { type: mime });
+function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -813,123 +813,68 @@ async function runAuthorizedSnapshotExport(format) {
   btn.disabled = true;
 
   try {
-    const snap = await getDocs(query(collection(fb.db, 'students'), limit(5000)));
-    const records = snap.docs.map((d) => {
-      const data = d.data();
-      return {
-        ...data,
-        updatedAt: data.updatedAt && typeof data.updatedAt.toDate === 'function'
-          ? data.updatedAt.toDate().toISOString()
-          : null,
-      };
-    });
-
-    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-    if (format === 'json') {
-      downloadBlob(
-        JSON.stringify({ institution: "Cox's Bazar City College", exportedAt: new Date().toISOString(), totalRecords: records.length, records }, null, 2),
-        `cbcc-students-backup-${stamp}.json`,
-        'application/json; charset=utf-8',
-      );
-    } else {
-      const cols = ['roll', 'name', 'registration', 'board', 'group', 'previousYear', 'previousGPA', 'hasSupplementary', 'supplementaryYear', 'latestGPA', 'resultChanged', 'resultStatus', 'dataMismatchFlag'];
-      const esc = (v) => {
-        const s = v === null || v === undefined ? '' : String(v);
-        const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
-        return `"${safe.replace(/"/g, '""')}"`;
-      };
-      const lines = [cols.join(',')];
-      for (const r of records) lines.push(cols.map((c) => esc(r[c])).join(','));
-      downloadBlob(lines.join('\n'), `cbcc-students-backup-${stamp}.csv`, 'text/csv; charset=utf-8');
+    const res = await apiFetch(`/api/admin/export-backup?format=${encodeURIComponent(format)}`);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'Failed to export backup snapshot.');
     }
 
-    const backupId = `bkp_manual_${Date.now()}`;
-    await setDoc(doc(fb.db, 'systemBackups', backupId), {
-      backupDate: serverTimestamp(),
-      totalRecords: records.length,
-      backupStatus: 'COMPLETED',
-      storageLocation: `admin-local-download/cbcc-students-backup-${stamp}.${format}`,
-      format: format.toUpperCase(),
-      triggeredBy: 'MANUAL_ADMIN',
-    });
+    const disp = res.headers.get('Content-Disposition') || '';
+    const match = disp.match(/filename="?([^";]+)"?/i);
+    const filename = match ? match[1] : `cbcc-students-backup.${format}`;
+    const blob = await res.blob();
+    downloadBlob(blob, filename);
 
-    showMsg('backupAlert', `Exported ${records.length} student records as ${format.toUpperCase()} and logged the backup record.`, 'success');
-    await loadBackupHistory();
+    showMsg('backupAlert', `Downloaded ${filename} and logged the backup record.`, 'success');
+    setTimeout(() => { void loadBackupHistory(); }, 400);
   } catch (err) {
-    showMsg('backupAlert', 'Failed to export backup snapshot.', 'danger');
-    handleFirestoreError(err, OperationType.LIST, 'students');
+    showMsg('backupAlert', err.message || 'Failed to export backup snapshot.', 'danger');
   } finally {
     btn.disabled = false;
   }
 }
 
 // ---------------------------------------------------------------------------
-// Auth & Bootstrap
+// Logout & Bootstrap
 // ---------------------------------------------------------------------------
-function showLoginView(message) {
-  document.getElementById('adminLoginView').classList.remove('hidden');
-  document.getElementById('adminDashboardView').classList.add('hidden');
-  document.getElementById('signOutBtn').classList.add('hidden');
-  if (message) showMsg('loginError', message, 'danger');
-  else hideMsg('loginError');
+async function handleSignOut() {
+  const btn = document.getElementById('signOutBtn');
+  if (btn) btn.disabled = true;
+  try {
+    await fetch('/api/auth/admin-logout', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'X-Requested-With': 'XMLHttpRequest' },
+    });
+  } finally {
+    window.location.replace('/admin.html');
+  }
 }
 
-function showDashboardView(user) {
-  document.getElementById('adminLoginView').classList.add('hidden');
-  document.getElementById('adminDashboardView').classList.remove('hidden');
-  document.getElementById('signOutBtn').classList.remove('hidden');
-  document.getElementById('adminIdentityLabel').textContent = user.email || user.uid;
-}
-
-async function bootAdmin() {
-  fb = await initFirebase();
-
-  onAuthStateChanged(fb.auth, async (user) => {
-    if (!user) {
-      currentUser = null;
-      showLoginView();
+async function bootDashboard() {
+  try {
+    const res = await apiFetch('/api/admin/me', { headers: { Accept: 'application/json' } });
+    if (!res.ok) {
+      window.location.replace('/admin.html');
       return;
     }
+    const data = await res.json();
+    const user = data.user || {};
+    const displayName = String(user.displayName || 'Sajon Dey').toUpperCase();
+    const role = String(user.role || 'RESULT MONITORING ADMIN').toUpperCase();
+    const userId = String(user.userId || 'CBCCHSC-SAJON-001');
 
-    const isAllowed = await verifyIsAuthorizedAdmin(user);
-    if (!isAllowed) {
-      await signOut(fb.auth);
-      currentUser = null;
-      showLoginView('This account is not authorized to access the Cox\'s Bazar City College Admin Panel.');
-      return;
-    }
+    document.getElementById('welcomeHeading').textContent = `WELCOME, ${displayName}`;
+    document.getElementById('adminRoleLabel').textContent = role;
+    document.getElementById('adminUserIdLabel').textContent = userId;
+  } catch {
+    window.location.replace('/admin.html');
+    return;
+  }
 
-    currentUser = user;
-    showDashboardView(user);
-    void loadAccessHistory();
+  document.getElementById('signOutBtn').addEventListener('click', () => {
+    void handleSignOut();
   });
-
-  // Email/Password or Admin User ID Sign-In (CBCCHSC-SAJON-001 resolves to the bootstrap admin email)
-  document.getElementById('emailLoginForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    hideMsg('loginError');
-    const rawId = (document.getElementById('adminEmailInput').value || '').trim();
-    const password = document.getElementById('adminPasswordInput').value || '';
-    if (!rawId || !password) {
-      showMsg('loginError', 'Please enter your Admin User ID (CBCCHSC-SAJON-001) or email and password.', 'danger');
-      return;
-    }
-    const resolvedEmail = rawId.toUpperCase() === ADMIN_ID_ALIAS ? ADMIN_BOOTSTRAP_EMAIL : rawId;
-    try {
-      await signInWithEmailAndPassword(fb.auth, resolvedEmail, password);
-    } catch (err) {
-      const code = err && err.code ? String(err.code) : '';
-      if (code === 'auth/operation-not-allowed') {
-        showMsg('loginError', 'Email/Password sign-in is not enabled yet in Firebase Authentication.', 'danger');
-      } else if (code === 'auth/invalid-email') {
-        showMsg('loginError', 'Enter a valid administrator email or Admin User ID (CBCCHSC-SAJON-001).', 'danger');
-      } else {
-        showMsg('loginError', 'Invalid Admin User ID/email or password. Make sure the administrator account is created in Firebase Authentication with a verified email.', 'danger');
-      }
-    }
-  });
-
-  document.getElementById('signOutBtn').addEventListener('click', () => signOut(fb.auth));
 
   // Tabs
   document.querySelectorAll('.admin-tab-btn').forEach((btn) => {
@@ -941,7 +886,9 @@ async function bootAdmin() {
     document.getElementById(id).addEventListener('input', applyLogFilters);
     document.getElementById(id).addEventListener('change', applyLogFilters);
   });
-  document.getElementById('refreshLogsBtn').addEventListener('click', () => loadAccessHistory());
+  document.getElementById('refreshLogsBtn').addEventListener('click', () => {
+    void Promise.all([loadDashboardStats(), loadAccessHistory()]);
+  });
   document.getElementById('clearFiltersBtn').addEventListener('click', () => {
     document.getElementById('filterRoll').value = '';
     document.getElementById('filterDate').value = '';
@@ -972,9 +919,12 @@ async function bootAdmin() {
     const f = e.target.files && e.target.files[0];
     if (f) void uploadFileForParse(f, 'supplementary');
   });
-  const loadBothBtn = document.getElementById('loadBothBundledBtn');
-  if (loadBothBtn) loadBothBtn.addEventListener('click', () => loadBothBundledDatasets());
-  document.getElementById('loadBundledBtn').addEventListener('click', () => loadBundledSupplementary());
+  document.getElementById('loadBothBundledBtn')?.addEventListener('click', () => {
+    void loadBothBundledDatasets();
+  });
+  document.getElementById('loadBundledBtn')?.addEventListener('click', () => {
+    void loadBundledSupplementary();
+  });
   document.getElementById('previewFilterSelect').addEventListener('change', (e) => {
     previewFilter = e.target.value;
     renderUploadPreview();
@@ -984,13 +934,21 @@ async function bootAdmin() {
   document.getElementById('confirmOverwriteCheckbox').addEventListener('change', (e) => {
     document.getElementById('modalConfirmPublishBtn').disabled = !e.target.checked;
   });
-  document.getElementById('modalConfirmPublishBtn').addEventListener('click', () => commitPublishedDataset());
+  document.getElementById('modalConfirmPublishBtn').addEventListener('click', () => {
+    void commitPublishedDataset();
+  });
 
   // Backups
-  document.getElementById('exportJsonBtn').addEventListener('click', () => runAuthorizedSnapshotExport('json'));
-  document.getElementById('exportCsvBtn').addEventListener('click', () => runAuthorizedSnapshotExport('csv'));
+  document.getElementById('exportJsonBtn').addEventListener('click', () => {
+    void runAuthorizedSnapshotExport('json');
+  });
+  document.getElementById('exportCsvBtn').addEventListener('click', () => {
+    void runAuthorizedSnapshotExport('csv');
+  });
+
+  await Promise.all([loadDashboardStats(), loadAccessHistory()]);
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-  void bootAdmin();
+  void bootDashboard();
 });

@@ -664,66 +664,280 @@ function buildBundledDatasetIndex(): Map<string, BundledEntry> {
 const bundledStudentsByRoll = buildBundledDatasetIndex();
 
 // ---------------------------------------------------------------------------
-// Authenticated Admin Verification Middleware (Zero firebase-admin IAM needed)
+// Server-Side Admin User ID Auth, Session Cookies & Firestore Helpers
+// (Zero firebase-admin IAM needed; zero admin email/password exposed in client JS)
 // ---------------------------------------------------------------------------
+interface AdminSession {
+  sessionId: string;
+  uid: string;
+  email: string;
+  userId: string;
+  displayName: string;
+  role: string;
+  idToken: string;
+  refreshToken: string;
+  expiresAt: number;
+  createdAt: number;
+}
+
+const ADMIN_SESSION_COOKIE = 'cbcc_admin_session';
+const ADMIN_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+const adminSessions = new Map<string, AdminSession>();
+
+const ADMIN_ID_MAP = new Map<string, { email: string; displayName: string; role: string; userId: string }>([
+  [
+    'CBCCHSC-SAJON-001',
+    {
+      email: ADMIN_BOOTSTRAP_EMAIL,
+      displayName: process.env.ADMIN_DISPLAY_NAME || 'Sajon Dey',
+      role: 'RESULT MONITORING ADMIN',
+      userId: 'CBCCHSC-SAJON-001',
+    },
+  ],
+]);
+
+function parseCookies(req: Request): Record<string, string> {
+  const header = req.headers.cookie || '';
+  const out: Record<string, string> = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k) out[k] = decodeURIComponent(v);
+  }
+  return out;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
+  return req.secure || proto === 'https';
+}
+
+function setAdminSessionCookie(req: Request, res: Response, sessionId: string) {
+  const maxAge = Math.floor(ADMIN_SESSION_TTL_MS / 1000);
+  if (isHttpsRequest(req)) {
+    res.setHeader(
+      'Set-Cookie',
+      `${ADMIN_SESSION_COOKIE}=${encodeURIComponent(sessionId)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${maxAge}`,
+    );
+  } else {
+    res.setHeader(
+      'Set-Cookie',
+      `${ADMIN_SESSION_COOKIE}=${encodeURIComponent(sessionId)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}`,
+    );
+  }
+}
+
+function clearAdminSessionCookie(req: Request, res: Response) {
+  if (isHttpsRequest(req)) {
+    res.setHeader(
+      'Set-Cookie',
+      `${ADMIN_SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`,
+    );
+  } else {
+    res.setHeader(
+      'Set-Cookie',
+      `${ADMIN_SESSION_COOKIE}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`,
+    );
+  }
+}
+
+function passesCsrfCheck(req: Request): boolean {
+  if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') return true;
+  if (String(req.headers['x-requested-with'] || '').toLowerCase() === 'xmlhttprequest') return true;
+  const origin = req.headers.origin;
+  if (!origin) return false;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim().toLowerCase();
+    return Boolean(expectedHost && originHost === expectedHost);
+  } catch {
+    return false;
+  }
+}
+
+function encodeFsValue(val: unknown): Record<string, unknown> {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') {
+    return Number.isInteger(val) ? { integerValue: String(val) } : { doubleValue: val };
+  }
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => encodeFsValue(item)) } };
+  }
+  if (typeof val === 'object') {
+    const fields: Record<string, Record<string, unknown>> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) fields[k] = encodeFsValue(v);
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
+}
+
+async function refreshSessionToken(session: AdminSession): Promise<boolean> {
+  try {
+    const res = await fetch(
+      `https://securetoken.googleapis.com/v1/token?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          grant_type: 'refresh_token',
+          refresh_token: session.refreshToken,
+        }).toString(),
+      },
+    );
+    if (!res.ok) return false;
+    const data = (await res.json()) as { id_token?: string; refresh_token?: string; expires_in?: string };
+    if (!data.id_token) return false;
+    session.idToken = data.id_token;
+    if (data.refresh_token) session.refreshToken = data.refresh_token;
+    session.expiresAt = Date.now() + Number(data.expires_in || 3600) * 1000;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function verifyIdTokenAndRole(idToken: string): Promise<{
+  ok: boolean;
+  status: number;
+  error?: string;
+  uid?: string;
+  email?: string;
+  role?: string;
+  displayName?: string;
+  userId?: string;
+}> {
+  const lookupRes = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+    },
+  );
+  if (!lookupRes.ok) {
+    return { ok: false, status: 401, error: 'Authentication session expired or invalid.' };
+  }
+  const lookupJson = (await lookupRes.json()) as {
+    users?: Array<{ localId: string; email?: string; emailVerified?: boolean; disabled?: boolean }>;
+  };
+  const user = lookupJson.users && lookupJson.users[0];
+  if (!user || !user.localId || !user.email || user.disabled) {
+    return { ok: false, status: 403, error: 'Access denied. You are not authorized to access the Admin Dashboard.' };
+  }
+  if (!user.emailVerified) {
+    return { ok: false, status: 403, error: 'Access denied. A verified administrator email is required.' };
+  }
+
+  let authorized = user.email.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
+  let role = 'RESULT MONITORING ADMIN';
+  let displayName = process.env.ADMIN_DISPLAY_NAME || 'Sajon Dey';
+  let userId = 'CBCCHSC-SAJON-001';
+
+  if (!authorized) {
+    const adminDocRes = await fetch(`${FIRESTORE_BASE}/admins/${encodeURIComponent(user.localId)}`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (adminDocRes.ok) {
+      authorized = true;
+      const docJson = (await adminDocRes.json()) as { fields?: Record<string, Record<string, unknown>> };
+      const decoded = decodeFsDocument(docJson);
+      role = String(decoded.role || 'RESULT MONITORING ADMIN');
+      displayName = String(decoded.displayName || decoded.name || user.email.split('@')[0]);
+      userId = String(decoded.adminId || user.localId);
+    }
+  }
+
+  if (!authorized) {
+    return { ok: false, status: 403, error: 'Access denied. You are not authorized to access the Admin Dashboard.' };
+  }
+
+  return { ok: true, status: 200, uid: user.localId, email: user.email, role, displayName, userId };
+}
+
+async function resolveAdminSession(req: Request): Promise<AdminSession | null> {
+  const cookies = parseCookies(req);
+  const sessionId = cookies[ADMIN_SESSION_COOKIE];
+  if (!sessionId) return null;
+  const session = adminSessions.get(sessionId);
+  if (!session) return null;
+  if (Date.now() - session.createdAt > ADMIN_SESSION_TTL_MS) {
+    adminSessions.delete(sessionId);
+    return null;
+  }
+  if (Date.now() > session.expiresAt - 120_000) {
+    const refreshed = await refreshSessionToken(session);
+    if (!refreshed) {
+      adminSessions.delete(sessionId);
+      return null;
+    }
+  }
+  return session;
+}
+
 interface AuthedRequest extends Request {
-  adminUser?: { uid: string; email: string };
+  adminUser?: {
+    uid: string;
+    email: string;
+    idToken: string;
+    userId: string;
+    displayName: string;
+    role: string;
+  };
 }
 
 async function requireVerifiedAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
   try {
     const authHeader = req.headers.authorization || '';
-    if (!authHeader.startsWith('Bearer ')) {
+    if (authHeader.startsWith('Bearer ')) {
+      const idToken = authHeader.slice(7).trim();
+      if (!idToken || idToken.length > 4096) {
+        res.status(401).json({ error: 'Invalid authentication token.' });
+        return;
+      }
+      const verified = await verifyIdTokenAndRole(idToken);
+      if (!verified.ok || !verified.uid || !verified.email) {
+        res.status(verified.status).json({ error: verified.error || 'Unauthorized.' });
+        return;
+      }
+      req.adminUser = {
+        uid: verified.uid,
+        email: verified.email,
+        idToken,
+        userId: verified.userId || 'CBCCHSC-SAJON-001',
+        displayName: verified.displayName || 'Sajon Dey',
+        role: verified.role || 'RESULT MONITORING ADMIN',
+      };
+      next();
+      return;
+    }
+
+    const session = await resolveAdminSession(req);
+    if (!session) {
       res.status(401).json({ error: 'Administrator authentication required.' });
       return;
     }
-    const idToken = authHeader.slice(7).trim();
-    if (!idToken || idToken.length > 4096) {
-      res.status(401).json({ error: 'Invalid authentication token.' });
+    if (!passesCsrfCheck(req)) {
+      res.status(403).json({ error: 'Invalid request origin.' });
       return;
     }
-
-    const lookupRes = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      },
-    );
-
-    if (!lookupRes.ok) {
-      res.status(401).json({ error: 'Authentication session expired or invalid.' });
-      return;
-    }
-
-    const lookupJson = (await lookupRes.json()) as {
-      users?: Array<{ localId: string; email?: string; emailVerified?: boolean }>;
+    req.adminUser = {
+      uid: session.uid,
+      email: session.email,
+      idToken: session.idToken,
+      userId: session.userId,
+      displayName: session.displayName,
+      role: session.role,
     };
-    const user = lookupJson.users && lookupJson.users[0];
-    if (!user || !user.localId || !user.email || !user.emailVerified) {
-      res.status(403).json({ error: 'A verified administrator email is required.' });
-      return;
-    }
-
-    let authorized = user.email.toLowerCase() === ADMIN_BOOTSTRAP_EMAIL;
-    if (!authorized) {
-      const adminDocRes = await fetch(`${FIRESTORE_BASE}/admins/${encodeURIComponent(user.localId)}`, {
-        headers: { Authorization: `Bearer ${idToken}` },
-      });
-      authorized = adminDocRes.ok;
-    }
-
-    if (!authorized) {
-      res.status(403).json({ error: 'Access denied. Account is not authorized as an administrator.' });
-      return;
-    }
-
-    req.adminUser = { uid: user.localId, email: user.email };
     next();
   } catch (err) {
     console.error('Admin verification error:', err);
-    res.status(500).json({ error: 'Failed to verify administrator session.' });
+    res.status(500).json({ error: 'Unable to connect to the authentication service. Please try again.' });
   }
 }
 
@@ -1148,6 +1362,627 @@ app.post('/api/admin/load-bundled-supplementary', requireVerifiedAdmin, (_req, r
   }
 });
 
+// ---------------------------------------------------------------------------
+// Secure Admin Authentication Endpoints (Backend User ID -> Firebase Auth)
+// ---------------------------------------------------------------------------
+const adminLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many login attempts. Please wait a few minutes and try again.' },
+});
+
+const adminResetLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many password reset requests. Please try again later.' },
+});
+
+app.post('/api/auth/admin-login', adminLoginLimiter, async (req, res) => {
+  const rawUserId = String(req.body?.userId || '').trim();
+  const password = String(req.body?.password || '');
+
+  if (!rawUserId || !password) {
+    res.status(400).json({ error: 'Please enter both User ID and Password.' });
+    return;
+  }
+
+  // Server-side mapping: never expose administrator email mapping in public JS
+  const mapped = ADMIN_ID_MAP.get(rawUserId.toUpperCase());
+  const looksLikeEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawUserId);
+  if (!mapped && !looksLikeEmail) {
+    res.status(404).json({ error: 'Administrator account not found.' });
+    return;
+  }
+
+  const emailToVerify = mapped ? mapped.email : rawUserId;
+
+  try {
+    const authRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: emailToVerify,
+          password,
+          returnSecureToken: true,
+        }),
+      },
+    );
+
+    const authJson = (await authRes.json().catch(() => ({}))) as {
+      idToken?: string;
+      refreshToken?: string;
+      expiresIn?: string;
+      localId?: string;
+      error?: { message?: string };
+    };
+
+    if (!authRes.ok || !authJson.idToken || !authJson.refreshToken) {
+      const code = String(authJson.error?.message || '').toUpperCase();
+      if (code.includes('EMAIL_NOT_FOUND')) {
+        res.status(404).json({ error: 'Administrator account not found.' });
+        return;
+      }
+      if (code.includes('INVALID_PASSWORD') || code.includes('INVALID_LOGIN_CREDENTIALS')) {
+        res.status(401).json({ error: 'Incorrect password. Please try again.' });
+        return;
+      }
+      if (code.includes('USER_DISABLED')) {
+        res.status(403).json({ error: 'Access denied. You are not authorized to access the Admin Dashboard.' });
+        return;
+      }
+      if (code.includes('TOO_MANY_ATTEMPTS_TRY_LATER')) {
+        res.status(429).json({ error: 'Too many login attempts. Please wait a few minutes and try again.' });
+        return;
+      }
+      if (code.includes('OPERATION_NOT_ALLOWED') || code.includes('CONFIGURATION_NOT_FOUND')) {
+        res.status(503).json({
+          error: 'Email/Password sign-in is not enabled yet in Firebase Authentication. Enable it in Firebase Console for this project and add the administrator account.',
+        });
+        return;
+      }
+      res.status(401).json({ error: 'Incorrect password. Please try again.' });
+      return;
+    }
+
+    const roleCheck = await verifyIdTokenAndRole(authJson.idToken);
+    if (!roleCheck.ok || !roleCheck.uid || !roleCheck.email) {
+      res.status(roleCheck.status).json({
+        error: roleCheck.error || 'Access denied. You are not authorized to access the Admin Dashboard.',
+      });
+      return;
+    }
+
+    // Create opaque server-side session stored inside HttpOnly cookie
+    const sessionId = crypto.randomBytes(32).toString('hex');
+    const now = Date.now();
+    const session: AdminSession = {
+      sessionId,
+      uid: roleCheck.uid,
+      email: roleCheck.email,
+      userId: mapped ? mapped.userId : (roleCheck.userId || rawUserId.toUpperCase()),
+      displayName: mapped ? mapped.displayName : (roleCheck.displayName || 'Administrator'),
+      role: mapped ? mapped.role : (roleCheck.role || 'RESULT MONITORING ADMIN'),
+      idToken: authJson.idToken,
+      refreshToken: authJson.refreshToken,
+      expiresAt: now + Number(authJson.expiresIn || 3600) * 1000,
+      createdAt: now,
+    };
+
+    // Prune expired sessions opportunistically
+    if (adminSessions.size > 500) {
+      for (const [k, v] of adminSessions.entries()) {
+        if (now - v.createdAt > ADMIN_SESSION_TTL_MS) adminSessions.delete(k);
+      }
+    }
+
+    adminSessions.set(sessionId, session);
+    setAdminSessionCookie(req, res, sessionId);
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      redirect: '/admin-dashboard.html',
+      user: {
+        userId: session.userId,
+        displayName: session.displayName,
+        role: session.role,
+        uid: session.uid,
+      },
+    });
+  } catch (err) {
+    console.error('Admin login error:', err);
+    res.status(502).json({ error: 'Unable to connect to the authentication service. Please try again.' });
+  }
+});
+
+app.post('/api/auth/admin-forgot-password', adminResetLimiter, async (req, res) => {
+  const rawUserId = String(req.body?.userId || '').trim();
+  if (!rawUserId) {
+    res.status(400).json({ error: 'Please enter your Admin User ID first.' });
+    return;
+  }
+
+  const mapped = ADMIN_ID_MAP.get(rawUserId.toUpperCase());
+  if (!mapped) {
+    // Generic safe response without confirming non-existent accounts or revealing emails
+    res.status(404).json({ error: 'Administrator account not found.' });
+    return;
+  }
+
+  try {
+    const resetRes = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key=${encodeURIComponent(firebaseConfig.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          requestType: 'PASSWORD_RESET',
+          email: mapped.email,
+        }),
+      },
+    );
+
+    if (!resetRes.ok) {
+      const errJson = (await resetRes.json().catch(() => ({}))) as { error?: { message?: string } };
+      const code = String(errJson.error?.message || '').toUpperCase();
+      if (code.includes('EMAIL_NOT_FOUND')) {
+        res.status(404).json({
+          error: 'The administrator account has not been provisioned in Firebase Authentication yet. Contact the Firebase project owner to create it.',
+        });
+        return;
+      }
+      res.status(502).json({ error: 'Unable to send a password reset email right now. Please contact the Firebase project owner.' });
+      return;
+    }
+
+    res.json({
+      ok: true,
+      message: 'A password reset link has been sent to the authorized administrator email registered in Firebase Authentication.',
+    });
+  } catch {
+    res.status(502).json({ error: 'Unable to connect to the authentication service. Please try again.' });
+  }
+});
+
+app.post('/api/auth/admin-logout', (req, res) => {
+  const cookies = parseCookies(req);
+  const sessionId = cookies[ADMIN_SESSION_COOKIE];
+  if (sessionId) adminSessions.delete(sessionId);
+  clearAdminSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/me', requireVerifiedAdmin, (req: AuthedRequest, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    user: {
+      userId: req.adminUser!.userId,
+      displayName: req.adminUser!.displayName,
+      role: req.adminUser!.role,
+      uid: req.adminUser!.uid,
+    },
+  });
+});
+
+// Helper to query Firestore collection via REST using authenticated admin's ID token
+async function firestoreListCollection(
+  idToken: string,
+  collectionId: string,
+  pageSize = 300,
+  orderByField?: string,
+): Promise<Array<{ id: string; data: Record<string, unknown> }>> {
+  const docs: Array<{ id: string; data: Record<string, unknown> }> = [];
+  let pageToken = '';
+  const maxPages = collectionId === 'students' ? 10 : 3;
+
+  for (let i = 0; i < maxPages; i += 1) {
+    const params = new URLSearchParams({ pageSize: String(pageSize) });
+    if (orderByField) params.set('orderBy', `${orderByField} desc`);
+    if (pageToken) params.set('pageToken', pageToken);
+    if (collectionId === 'students') {
+      params.append('mask.fieldPaths', 'hasPrevious');
+      params.append('mask.fieldPaths', 'hasSupplementary');
+      params.append('mask.fieldPaths', 'resultChanged');
+      params.append('mask.fieldPaths', 'dataMismatchFlag');
+    }
+
+    const r = await fetch(`${FIRESTORE_BASE}/${encodeURIComponent(collectionId)}?${params.toString()}`, {
+      headers: { Authorization: `Bearer ${idToken}` },
+    });
+    if (!r.ok) {
+      if (r.status === 404) break;
+      throw new Error(`Firestore list failed (${r.status}) on ${collectionId}`);
+    }
+    const json = (await r.json()) as {
+      documents?: Array<{ name?: string; fields?: Record<string, Record<string, unknown>> }>;
+      nextPageToken?: string;
+    };
+    for (const d of json.documents || []) {
+      const id = String(d.name || '').split('/').pop() || '';
+      docs.push({ id, data: decodeFsDocument(d) });
+    }
+    if (!json.nextPageToken) break;
+    pageToken = json.nextPageToken;
+  }
+  return docs;
+}
+
+app.get('/api/admin/stats', requireVerifiedAdmin, async (req: AuthedRequest, res) => {
+  try {
+    const idToken = req.adminUser!.idToken;
+    const [studentDocs, logDocs] = await Promise.all([
+      firestoreListCollection(idToken, 'students', 300),
+      firestoreListCollection(idToken, 'resultAccessLogs', 300, 'accessedAt'),
+    ]);
+
+    const totalImportedStudents = studentDocs.length;
+    const previousResultsCount = studentDocs.filter((d) => Boolean(d.data.hasPrevious)).length;
+    const supplementaryResultsCount = studentDocs.filter(
+      (d) => Boolean(d.data.hasSupplementary) && !Boolean(d.data.dataMismatchFlag),
+    ).length;
+    const changedResultsCount = studentDocs.filter(
+      (d) => Boolean(d.data.resultChanged) && !Boolean(d.data.dataMismatchFlag),
+    ).length;
+    const unchangedResultsCount = studentDocs.filter(
+      (d) => !Boolean(d.data.resultChanged) && !Boolean(d.data.dataMismatchFlag),
+    ).length;
+    const mismatchCount = studentDocs.filter((d) => Boolean(d.data.dataMismatchFlag)).length;
+
+    const totalResultViews = logDocs.length;
+    const uniqueStudentsViewed = new Set(logDocs.map((l) => String(l.data.roll || ''))).size;
+    const changedViews = logDocs.filter((l) => Boolean(l.data.resultChanged)).length;
+    const unchangedViews = logDocs.filter((l) => !Boolean(l.data.resultChanged)).length;
+    const prevViews = logDocs.filter(
+      (l) => l.data.resultType === 'PREVIOUS' || l.data.resultType === 'BOTH',
+    ).length;
+    const suppViews = logDocs.filter(
+      (l) => l.data.resultType === 'SUPPLEMENTARY' || l.data.resultType === 'BOTH',
+    ).length;
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      firestore: {
+        totalImportedStudents,
+        previousResultsCount,
+        supplementaryResultsCount,
+        changedResultsCount,
+        unchangedResultsCount,
+        mismatchCount,
+      },
+      access: {
+        totalResultViews,
+        uniqueStudentsViewed,
+        changedViews,
+        unchangedViews,
+        prevViews,
+        suppViews,
+      },
+      datasetIndexCount: bundledStudentsByRoll.size,
+    });
+  } catch (err) {
+    console.error('Admin stats error:', err);
+    res.status(502).json({ error: 'Unable to load dashboard statistics from Firestore.' });
+  }
+});
+
+app.get('/api/admin/access-logs', requireVerifiedAdmin, async (req: AuthedRequest, res) => {
+  try {
+    const docs = await firestoreListCollection(req.adminUser!.idToken, 'resultAccessLogs', 300, 'accessedAt');
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      logs: docs.map(({ id, data }) => ({
+        id,
+        roll: data.roll || '—',
+        studentName: data.studentName || '—',
+        resultChanged: Boolean(data.resultChanged),
+        resultType: data.resultType || 'PREVIOUS',
+        resultStatus: data.resultStatus || 'NOT_AVAILABLE',
+        accessedAt: data.accessedAt || null,
+      })),
+    });
+  } catch (err) {
+    console.error('Access logs fetch error:', err);
+    res.status(502).json({ error: 'Unable to load result access history.' });
+  }
+});
+
+app.get('/api/admin/import-batches', requireVerifiedAdmin, async (req: AuthedRequest, res) => {
+  try {
+    const docs = await firestoreListCollection(req.adminUser!.idToken, 'importBatches', 30, 'uploadedAt');
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      batches: docs.map(({ id, data }) => ({ id, ...data })),
+    });
+  } catch (err) {
+    console.error('Import batches error:', err);
+    res.status(502).json({ error: 'Unable to load import batch history.' });
+  }
+});
+
+app.get('/api/admin/backups', requireVerifiedAdmin, async (req: AuthedRequest, res) => {
+  try {
+    const docs = await firestoreListCollection(req.adminUser!.idToken, 'systemBackups', 30, 'backupDate');
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      backups: docs.map(({ id, data }) => ({ id, ...data })),
+    });
+  } catch (err) {
+    console.error('Backups list error:', err);
+    res.status(502).json({ error: 'Unable to load backup history.' });
+  }
+});
+
+// Publish validated student records permanently into Firestore (explicit confirmation required)
+app.post(
+  '/api/admin/publish-dataset',
+  express.json({ limit: '15mb' }),
+  requireVerifiedAdmin,
+  async (req: AuthedRequest, res) => {
+    try {
+      const { records, datasetLabel, overwriteConfirmed } = req.body || {};
+      if (overwriteConfirmed !== true) {
+        res.status(400).json({ error: 'Explicit overwrite confirmation is required before publishing.' });
+        return;
+      }
+      if (!Array.isArray(records) || records.length === 0 || records.length > 5000) {
+        res.status(400).json({ error: 'Please provide between 1 and 5,000 validated student records.' });
+        return;
+      }
+
+      const idToken = req.adminUser!.idToken;
+      const uid = req.adminUser!.uid;
+      const dbDocPrefix = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
+      const commitUrl = `https://firestore.googleapis.com/v1/${dbDocPrefix}:commit`;
+
+      const CHUNK = 150;
+      let written = 0;
+      let changedCount = 0;
+      let unchangedCount = 0;
+      let mismatchCount = 0;
+      let duplicateCount = 0;
+
+      for (let i = 0; i < records.length; i += CHUNK) {
+        const slice = records.slice(i, i + CHUNK);
+        const writes = [];
+
+        for (const rec of slice) {
+          const roll = String(rec?.roll || '').trim();
+          const name = cleanText(rec?.name, 140);
+          const board = cleanText(rec?.board, 60) || 'Chattogram';
+          const group = cleanText(rec?.group, 40);
+          if (!ROLL_REGEX.test(roll) || !name || !group) continue;
+
+          const dataMismatchFlag = Boolean(rec?.dataMismatchFlag);
+          const resultChanged = Boolean(rec?.resultChanged);
+          if (dataMismatchFlag) mismatchCount += 1;
+          else if (resultChanged) changedCount += 1;
+          else unchangedCount += 1;
+          if (rec?.isDuplicate) duplicateCount += 1;
+
+          const fieldsObj: Record<string, unknown> = {
+            roll,
+            name,
+            board,
+            group,
+            hasPrevious: Boolean(rec?.hasPrevious),
+            hasSupplementary: Boolean(rec?.hasSupplementary),
+            resultChanged,
+            resultStatus: ['PASSED', 'FAILED', 'ABSENT', 'WITHHELD', 'NOT_AVAILABLE'].includes(rec?.resultStatus)
+              ? rec.resultStatus
+              : 'NOT_AVAILABLE',
+            dataMismatchFlag,
+            updatedBy: uid,
+          };
+
+          const optStr = (k: string, val: unknown, maxLen = 180) => {
+            if (val !== undefined && val !== null && String(val).trim() !== '') {
+              fieldsObj[k] = String(val).trim().slice(0, maxLen);
+            }
+          };
+
+          optStr('registration', rec.registration, 30);
+          optStr('institution', rec.institution, 180);
+          optStr('eiin', rec.eiin, 20);
+          optStr('fatherName', rec.fatherName, 140);
+          optStr('motherName', rec.motherName, 140);
+          optStr('session', rec.session, 30);
+          optStr('candidateType', rec.candidateType, 40);
+          optStr('dataMismatchNote', rec.dataMismatchNote, 300);
+
+          if (rec.previousYear !== undefined) optStr('previousYear', rec.previousYear, 10);
+          if (rec.previousExamName !== undefined) optStr('previousExamName', rec.previousExamName, 100);
+          if (rec.previousGPA !== undefined) optStr('previousGPA', rec.previousGPA, 10);
+          if (rec.previousLetterGrade !== undefined) optStr('previousLetterGrade', rec.previousLetterGrade, 10);
+          if (rec.previousTotalMarks !== undefined) optStr('previousTotalMarks', rec.previousTotalMarks, 20);
+          if (rec.previousOfficialTotalMarks !== undefined) optStr('previousOfficialTotalMarks', rec.previousOfficialTotalMarks, 20);
+          if (rec.previousResultStatus !== undefined) optStr('previousResultStatus', rec.previousResultStatus, 30);
+          if (rec.previousFourthSubject !== undefined) optStr('previousFourthSubject', rec.previousFourthSubject, 80);
+          if (rec.previousCollectionDate !== undefined) optStr('previousCollectionDate', rec.previousCollectionDate, 40);
+          if (rec.previousVerificationStatus !== undefined) optStr('previousVerificationStatus', rec.previousVerificationStatus, 30);
+          if (Array.isArray(rec.previousSubjects)) {
+            fieldsObj.previousSubjects = rec.previousSubjects.slice(0, 20);
+          }
+
+          if (rec.supplementaryYear !== undefined) optStr('supplementaryYear', rec.supplementaryYear, 10);
+          if (rec.supplementaryExamName !== undefined) optStr('supplementaryExamName', rec.supplementaryExamName, 100);
+          if (rec.supplementaryInstitution !== undefined) optStr('supplementaryInstitution', rec.supplementaryInstitution, 180);
+          if (rec.supplementaryRegistration !== undefined) optStr('supplementaryRegistration', rec.supplementaryRegistration, 30);
+          if (rec.supplementaryName !== undefined) optStr('supplementaryName', rec.supplementaryName, 140);
+          if (rec.latestGPA !== undefined) optStr('latestGPA', rec.latestGPA, 10);
+          if (rec.supplementaryLetterGrade !== undefined) optStr('supplementaryLetterGrade', rec.supplementaryLetterGrade, 10);
+          if (rec.supplementaryTotalMarks !== undefined) optStr('supplementaryTotalMarks', rec.supplementaryTotalMarks, 20);
+          if (rec.supplementaryOfficialTotalMarks !== undefined) optStr('supplementaryOfficialTotalMarks', rec.supplementaryOfficialTotalMarks, 20);
+          if (rec.supplementaryResultStatus !== undefined) optStr('supplementaryResultStatus', rec.supplementaryResultStatus, 30);
+          if (rec.supplementaryFourthSubject !== undefined) optStr('supplementaryFourthSubject', rec.supplementaryFourthSubject, 80);
+          if (rec.supplementaryCollectionDate !== undefined) optStr('supplementaryCollectionDate', rec.supplementaryCollectionDate, 40);
+          if (rec.supplementaryVerificationStatus !== undefined) optStr('supplementaryVerificationStatus', rec.supplementaryVerificationStatus, 30);
+          if (Array.isArray(rec.supplementarySubjects)) {
+            fieldsObj.supplementarySubjects = rec.supplementarySubjects.slice(0, 20);
+          }
+
+          const fsFields: Record<string, Record<string, unknown>> = {};
+          for (const [k, v] of Object.entries(fieldsObj)) {
+            fsFields[k] = encodeFsValue(v);
+          }
+
+          writes.push({
+            update: {
+              name: `${dbDocPrefix}/students/${roll}`,
+              fields: fsFields,
+            },
+            updateTransforms: [{ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' }],
+          });
+        }
+
+        if (writes.length === 0) continue;
+
+        const commitRes = await fetch(commitUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ writes }),
+        });
+
+        if (!commitRes.ok) {
+          const errText = await commitRes.text().catch(() => '');
+          console.error('Firestore batch commit failed:', commitRes.status, errText.slice(0, 400));
+          res.status(502).json({
+            error: `Firestore rejected batch write (${commitRes.status}). Published ${written} records before error.`,
+          });
+          return;
+        }
+        written += writes.length;
+      }
+
+      // Write import batch audit record
+      const batchId = `imp_${Date.now()}`;
+      await fetch(commitUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          writes: [
+            {
+              update: {
+                name: `${dbDocPrefix}/importBatches/${batchId}`,
+                fields: {
+                  uploadedBy: encodeFsValue(uid),
+                  datasetLabel: encodeFsValue(cleanText(datasetLabel, 160) || 'Excel Import'),
+                  totalRecords: encodeFsValue(written),
+                  changedCount: encodeFsValue(changedCount),
+                  unchangedCount: encodeFsValue(unchangedCount),
+                  duplicateCount: encodeFsValue(duplicateCount),
+                  mismatchCount: encodeFsValue(mismatchCount),
+                  overwriteConfirmed: encodeFsValue(true),
+                },
+              },
+              updateTransforms: [{ fieldPath: 'uploadedAt', setToServerValue: 'REQUEST_TIME' }],
+            },
+          ],
+        }),
+      });
+
+      res.json({ ok: true, written, changedCount, unchangedCount, mismatchCount, batchId });
+    } catch (err) {
+      console.error('Publish dataset error:', err);
+      res.status(500).json({ error: 'An error occurred while publishing records to Firestore.' });
+    }
+  },
+);
+
+// Authorized manual JSON/CSV snapshot backup export (Admin only)
+app.get('/api/admin/export-backup', requireVerifiedAdmin, async (req: AuthedRequest, res) => {
+  const format = String(req.query.format || 'json').toLowerCase() === 'csv' ? 'csv' : 'json';
+  const idToken = req.adminUser!.idToken;
+
+  try {
+    const records: Record<string, unknown>[] = [];
+    let pageToken = '';
+    for (let i = 0; i < 15; i += 1) {
+      const params = new URLSearchParams({ pageSize: '300' });
+      if (pageToken) params.set('pageToken', pageToken);
+      const r = await fetch(`${FIRESTORE_BASE}/students?${params.toString()}`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (!r.ok) throw new Error(`Firestore read failed (${r.status})`);
+      const json = (await r.json()) as {
+        documents?: Array<{ fields?: Record<string, Record<string, unknown>> }>;
+        nextPageToken?: string;
+      };
+      for (const d of json.documents || []) records.push(decodeFsDocument(d));
+      if (!json.nextPageToken) break;
+      pageToken = json.nextPageToken;
+    }
+
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const filename = `cbcc-students-backup-${stamp}.${format}`;
+    const dbDocPrefix = `projects/${firebaseConfig.projectId}/databases/${firebaseConfig.firestoreDatabaseId}/documents`;
+
+    // Record backup audit log
+    void fetch(`https://firestore.googleapis.com/v1/${dbDocPrefix}:commit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: `${dbDocPrefix}/systemBackups/bkp_manual_${Date.now()}`,
+              fields: {
+                totalRecords: encodeFsValue(records.length),
+                backupStatus: encodeFsValue('COMPLETED'),
+                storageLocation: encodeFsValue(`admin-local-download/${filename}`),
+                format: encodeFsValue(format.toUpperCase()),
+                triggeredBy: encodeFsValue('MANUAL_ADMIN'),
+              },
+            },
+            updateTransforms: [{ fieldPath: 'backupDate', setToServerValue: 'REQUEST_TIME' }],
+          },
+        ],
+      }),
+    });
+
+    res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    if (format === 'json') {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.send(JSON.stringify({
+        institution: "Cox's Bazar City College",
+        exportedAt: new Date().toISOString(),
+        totalRecords: records.length,
+        records,
+      }, null, 2));
+      return;
+    }
+
+    const cols = ['roll', 'name', 'registration', 'board', 'group', 'previousYear', 'previousGPA', 'hasSupplementary', 'supplementaryYear', 'latestGPA', 'resultChanged', 'resultStatus', 'dataMismatchFlag'];
+    const esc = (v: unknown) => {
+      const s = v === null || v === undefined ? '' : String(v);
+      const safe = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    };
+    const lines = [cols.join(',')];
+    for (const r of records) lines.push(cols.map((c) => esc(r[c])).join(','));
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.send(lines.join('\n'));
+  } catch (err) {
+    console.error('Export backup error:', err);
+    res.status(502).json({ error: 'Failed to export backup snapshot.' });
+  }
+});
+
 // Serve static pure HTML5/CSS3/Vanilla JS assets
 const distDir = path.resolve(__dirname, 'dist');
 const publicDir = path.resolve(__dirname, 'public');
@@ -1165,6 +2000,20 @@ app.get(['/', '/index.html'], (_req, res) => {
 
 app.get(['/admin', '/admin/', '/admin.html'], (_req, res) => {
   const target = useDist ? path.join(distDir, 'admin.html') : path.join(__dirname, 'admin.html');
+  res.sendFile(target);
+});
+
+// Server-side protection: unauthenticated direct access redirects to login page
+app.get(['/admin-dashboard', '/admin-dashboard/', '/admin-dashboard.html'], async (req, res) => {
+  const session = await resolveAdminSession(req);
+  if (!session) {
+    res.redirect(302, '/admin.html');
+    return;
+  }
+  const target = useDist
+    ? path.join(distDir, 'admin-dashboard.html')
+    : path.join(__dirname, 'admin-dashboard.html');
+  res.setHeader('Cache-Control', 'no-store');
   res.sendFile(target);
 });
 

@@ -1376,9 +1376,20 @@ button, input, select {
   margin: 0 auto 14px;
 }
 
+.admin-login-college {
+  font-family: var(--font-display);
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--gold-700);
+  text-align: center;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+
 .admin-login-title {
   font-family: var(--font-display);
-  font-size: 1.2rem;
+  font-size: 1.24rem;
   font-weight: 700;
   color: var(--navy-900);
   text-align: center;
@@ -1390,6 +1401,159 @@ button, input, select {
   color: var(--ink-muted);
   text-align: center;
   margin: 6px 0 22px;
+}
+
+.password-field-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-field-wrap .form-input {
+  padding-right: 44px;
+}
+
+.password-toggle-btn {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 32px;
+  height: 32px;
+  border: 0;
+  background: transparent;
+  color: var(--ink-subtle);
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+.password-toggle-btn:hover {
+  color: var(--navy-900);
+  background: var(--navy-50);
+}
+
+.password-toggle-btn:focus-visible {
+  outline: 2px solid var(--navy-800);
+  outline-offset: 1px;
+}
+
+.login-submit-btn {
+  width: 100%;
+  height: 46px;
+  margin-top: 6px;
+  font-size: 0.84rem;
+  letter-spacing: 0.05em;
+}
+
+.login-secondary-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border);
+}
+
+.btn-link-subtle {
+  background: transparent;
+  border: 0;
+  padding: 2px 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: var(--navy-800);
+  cursor: pointer;
+  text-decoration: none;
+  border-bottom: 1px dotted transparent;
+  transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.btn-link-subtle:hover:not(:disabled) {
+  color: var(--gold-700);
+  border-bottom-color: var(--gold-500);
+}
+
+.btn-link-subtle:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.welcome-banner {
+  background: var(--navy-900);
+  color: #FFFFFF;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--navy-800);
+  border-bottom: 3px solid var(--gold-500);
+  padding: 22px 26px;
+  margin-bottom: 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.welcome-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.welcome-role {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--gold-300);
+  text-transform: uppercase;
+}
+
+.welcome-title {
+  font-family: var(--font-display);
+  font-size: clamp(1.25rem, 2.4vw, 1.55rem);
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: #FFFFFF;
+}
+
+.welcome-meta {
+  font-size: 0.84rem;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.welcome-banner .admin-dev-label {
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.welcome-banner .admin-dev-link {
+  color: var(--gold-300);
+  border-bottom-color: var(--gold-500);
+}
+
+.welcome-banner .admin-dev-link:hover {
+  color: #FFFFFF;
+}
+
+.kpi-section-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-subtle);
+  margin: 4px 0 8px;
+}
+
+.kpi-hint {
+  font-size: 0.74rem;
+  color: var(--gold-700);
+  margin-top: 4px;
+  line-height: 1.35;
 }
 
 .form-field {
@@ -1475,7 +1639,11 @@ button, input, select {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 14px;
-  margin-bottom: 24px;
+  margin-bottom: 20px;
+}
+
+.kpi-grid-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .kpi-item {
@@ -1760,7 +1928,8 @@ button, input, select {
     grid-template-columns: 1fr;
     gap: 18px;
   }
-  .kpi-grid {
+  .kpi-grid,
+  .kpi-grid-4 {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .upload-grid {
@@ -1794,7 +1963,8 @@ button, input, select {
   .btn-primary {
     width: 100%;
   }
-  .kpi-grid {
+  .kpi-grid,
+  .kpi-grid-4 {
     grid-template-columns: 1fr;
   }
   .official-verify-section {
