@@ -2009,19 +2009,6 @@ button, input, select {
   padding-bottom: 2px;
 }
 
-.search-browse-link {
-  color: var(--navy-800);
-  font-weight: 700;
-  font-size: 0.78rem;
-  white-space: nowrap;
-  border-bottom: 1px solid var(--gold-500);
-  flex-shrink: 0;
-}
-
-.search-browse-link:hover {
-  color: var(--gold-700);
-}
-
 .results-filter-bar #htmlSearchInput {
   min-width: 240px;
   flex: 1;
