@@ -435,14 +435,27 @@ function parseRowsToRecords(rawRows: Record<string, unknown>[]) {
 // ---------------------------------------------------------------------------
 // Private Server-Side HSC 2026 Dataset Index (Never exposed as a list API)
 // ---------------------------------------------------------------------------
-const BUNDLED_PREVIOUS_PATH = path.resolve(
-  __dirname,
-  'public/assets/aistudio/Paste_December_31__2026_-_3_46PM_ebe6280e',
-);
+const BUNDLED_PREVIOUS_CANDIDATES = [
+  path.resolve(__dirname, 'public/assets/aistudio/Paste_December_31__2026_-_3_46PM_ebe6280e'),
+  path.resolve(__dirname, 'dist/assets/aistudio/Paste_December_31__2026_-_3_46PM_ebe6280e'),
+  path.resolve(process.cwd(), 'public/assets/aistudio/Paste_December_31__2026_-_3_46PM_ebe6280e'),
+  path.resolve(process.cwd(), 'dist/assets/aistudio/Paste_December_31__2026_-_3_46PM_ebe6280e'),
+];
 const BUNDLED_SUPPLEMENTARY_CANDIDATES = [
   path.resolve(__dirname, 'public/assets/aistudio/Paste_December_31__2026_-_3_47PM_4379479c'),
+  path.resolve(__dirname, 'dist/assets/aistudio/Paste_December_31__2026_-_3_47PM_4379479c'),
+  path.resolve(process.cwd(), 'public/assets/aistudio/Paste_December_31__2026_-_3_47PM_4379479c'),
+  path.resolve(process.cwd(), 'dist/assets/aistudio/Paste_December_31__2026_-_3_47PM_4379479c'),
   path.resolve(__dirname, 'public/assets/aistudio/Paste_December_31__2026_-_3_21PM_4379479c'),
+  path.resolve(__dirname, 'dist/assets/aistudio/Paste_December_31__2026_-_3_21PM_4379479c'),
 ];
+
+function resolveBundledPreviousPath(): string | null {
+  for (const candidate of BUNDLED_PREVIOUS_CANDIDATES) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
 
 function resolveBundledSupplementaryPath(): string | null {
   for (const candidate of BUNDLED_SUPPLEMENTARY_CANDIDATES) {
@@ -504,15 +517,18 @@ interface BundledEntry {
 function buildBundledDatasetIndex(): Map<string, BundledEntry> {
   const index = new Map<string, BundledEntry>();
   try {
-    const prevExists = fs.existsSync(BUNDLED_PREVIOUS_PATH);
+    const prevPath = resolveBundledPreviousPath();
     const suppPath = resolveBundledSupplementaryPath();
-    if (!prevExists && !suppPath) return index;
+    if (!prevPath && !suppPath) {
+      console.warn('Warning: Bundled HSC 2026 dataset files were not found in public/ or dist/.');
+      return index;
+    }
 
     const prevMap = new Map<string, ParsedRowRecord>();
     const suppMap = new Map<string, ParsedRowRecord>();
 
-    if (prevExists) {
-      const parsedPrev = readTsvFileToParsed(BUNDLED_PREVIOUS_PATH);
+    if (prevPath) {
+      const parsedPrev = readTsvFileToParsed(prevPath);
       for (const r of parsedPrev.records) {
         if (ROLL_REGEX.test(r.roll) && !prevMap.has(r.roll)) prevMap.set(r.roll, r);
       }
@@ -1318,11 +1334,12 @@ app.post(
 // Admin-only helper to load the uploaded previous HSC 2026 attachment for review & import
 app.post('/api/admin/load-bundled-previous', requireVerifiedAdmin, (_req, res) => {
   try {
-    if (!fs.existsSync(BUNDLED_PREVIOUS_PATH)) {
+    const filePath = resolveBundledPreviousPath();
+    if (!filePath) {
       res.status(404).json({ error: 'Bundled previous HSC 2026 dataset attachment was not found.' });
       return;
     }
-    const parsed = readTsvFileToParsed(BUNDLED_PREVIOUS_PATH);
+    const parsed = readTsvFileToParsed(filePath);
     if (parsed.records.length === 0) {
       res.status(400).json({ error: 'Previous dataset file is empty.' });
       return;

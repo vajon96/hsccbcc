@@ -465,13 +465,17 @@ function clearSearchError() {
   errEl.classList.add('hidden');
 }
 
+function normalizeDigits(value) {
+  return String(value || '').replace(/[০-৯]/g, (ch) => String(ch.charCodeAt(0) - 0x09E6));
+}
+
 async function handleSearchSubmit(event) {
   event.preventDefault();
   clearSearchError();
 
   const input = document.getElementById('rollInput');
   const submitBtn = document.getElementById('searchBtn');
-  const rawRoll = (input.value || '').trim();
+  const rawRoll = normalizeDigits(input.value).trim();
   const cleanRoll = rawRoll.replace(/\s+/g, '');
 
   if (!/^\d{5,10}$/.test(cleanRoll)) {
@@ -534,7 +538,7 @@ function boot() {
 
   const rollInput = document.getElementById('rollInput');
   rollInput.addEventListener('input', () => {
-    const digits = rollInput.value.replace(/\D/g, '').slice(0, 10);
+    const digits = normalizeDigits(rollInput.value).replace(/\D/g, '').slice(0, 10);
     if (rollInput.value !== digits) rollInput.value = digits;
     if (digits.length > 0) clearSearchError();
   });
@@ -542,7 +546,7 @@ function boot() {
   document.getElementById('resultSearchForm').addEventListener('submit', handleSearchSubmit);
 
   const params = new URLSearchParams(window.location.search);
-  const prefill = (params.get('roll') || '').replace(/\D/g, '');
+  const prefill = normalizeDigits(params.get('roll')).replace(/\D/g, '');
   if (/^\d{5,10}$/.test(prefill)) {
     rollInput.value = prefill;
   }
